@@ -1,0 +1,6 @@
+{
+  "name": "Luna AI",
+  "description": "Aplikasi AI Persona & Character Companion dengan dukungan Text Chat, Voice Chat, Video Chat, Character Creator, analisis gambar, dan Multi-Provider OpenAI-Compatible.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

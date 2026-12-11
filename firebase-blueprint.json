@@ -1,0 +1,179 @@
+{
+  "entities": {
+    "Persona": {
+      "title": "Persona",
+      "description": "Custom or curated AI companion character definition including system prompt, roleplay scenario, and voice preferences.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Character display name (1..60 chars)."
+        },
+        "tagline": {
+          "type": "string",
+          "description": "Short character subtitle or role (0..120 chars)."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["COMPANION", "ROLEPLAY", "ADVISOR", "CUSTOM"],
+          "description": "Character archetype category."
+        },
+        "avatarKey": {
+          "type": "string",
+          "description": "Preset drawable identifier or 'custom'."
+        },
+        "localAvatarPath": {
+          "type": "string",
+          "description": "Optional on-device avatar file path."
+        },
+        "personality": {
+          "type": "string",
+          "description": "Personality traits and speaking style."
+        },
+        "background": {
+          "type": "string",
+          "description": "Character backstory and world lore."
+        },
+        "roleplayScenario": {
+          "type": "string",
+          "description": "Starting roleplay scene or context."
+        },
+        "systemPrompt": {
+          "type": "string",
+          "description": "System instruction sent to the AI model."
+        },
+        "greetingMessage": {
+          "type": "string",
+          "description": "Opening message shown when starting a chat."
+        },
+        "voiceName": {
+          "type": "string",
+          "description": "Gemini TTS prebuilt voice name."
+        },
+        "voiceStyle": {
+          "type": "string",
+          "description": "SpeechMetadata vocal delivery style."
+        },
+        "preferredProviderId": {
+          "type": "string",
+          "description": "Identifier of preferred AI provider ('gemini_default' or local OpenAI-compatible ID)."
+        },
+        "presetKey": {
+          "type": "string",
+          "description": "Optional starter preset key to prevent duplicate seeding."
+        },
+        "appearanceSpec": {
+          "type": "string",
+          "description": "Visual appearance, outfit, and aesthetic specification."
+        },
+        "speechQuirks": {
+          "type": "string",
+          "description": "Speaking cadence, tone quirks, and verbal mannerisms."
+        },
+        "interestsAndHobbies": {
+          "type": "string",
+          "description": "Passions, hobbies, and favorite conversational topics."
+        },
+        "boundariesAndRules": {
+          "type": "string",
+          "description": "Character interaction rules and consistency boundaries."
+        },
+        "sampleDialogues": {
+          "type": "string",
+          "description": "Few-shot sample exchanges defining voice and tone."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "tagline",
+        "category",
+        "avatarKey",
+        "personality",
+        "background",
+        "roleplayScenario",
+        "systemPrompt",
+        "greetingMessage",
+        "voiceName",
+        "voiceStyle",
+        "preferredProviderId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "A single message turn inside a persona conversation thread.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "personaId": {
+          "type": "string",
+          "description": "Parent persona document ID."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "model"],
+          "description": "Message speaker role."
+        },
+        "text": {
+          "type": "string",
+          "description": "Message content text (1..16000 chars)."
+        },
+        "hasAttachment": {
+          "type": "boolean",
+          "description": "Whether the turn included an image attachment."
+        },
+        "attachmentSummary": {
+          "type": "string",
+          "description": "Optional label describing an attached photo."
+        },
+        "providerLabel": {
+          "type": "string",
+          "description": "Display label of the AI provider/model used."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "personaId",
+        "role",
+        "text",
+        "hasAttachment",
+        "providerLabel",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/personas/{personaId}": {
+      "schema": { "$ref": "#/entities/Persona" },
+      "description": "User-owned AI companion personas and custom character definitions."
+    },
+    "/users/{userId}/personas/{personaId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Conversation messages belonging to a user's persona."
+    }
+  }
+}

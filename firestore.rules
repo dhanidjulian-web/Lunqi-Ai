@@ -1,0 +1,127 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidPersona(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.tagline is string && data.tagline.size() <= 120 &&
+             data.category in ['COMPANION', 'ROLEPLAY', 'ADVISOR', 'CUSTOM'] &&
+             data.avatarKey is string && data.avatarKey.size() >= 1 && data.avatarKey.size() <= 200 &&
+             (!('localAvatarPath' in data) || (data.localAvatarPath is string && data.localAvatarPath.size() <= 500)) &&
+             data.personality is string && data.personality.size() <= 1000 &&
+             data.background is string && data.background.size() <= 2000 &&
+             data.roleplayScenario is string && data.roleplayScenario.size() <= 1500 &&
+             data.systemPrompt is string && data.systemPrompt.size() >= 1 && data.systemPrompt.size() <= 4000 &&
+             data.greetingMessage is string && data.greetingMessage.size() >= 1 && data.greetingMessage.size() <= 1000 &&
+             data.voiceName is string && data.voiceName.size() >= 1 && data.voiceName.size() <= 60 &&
+             data.voiceStyle is string && data.voiceStyle.size() <= 200 &&
+             data.preferredProviderId is string && data.preferredProviderId.size() >= 1 && data.preferredProviderId.size() <= 100 &&
+             (!('presetKey' in data) || (data.presetKey is string && data.presetKey.size() <= 60)) &&
+             (!('appearanceSpec' in data) || (data.appearanceSpec is string && data.appearanceSpec.size() <= 1000)) &&
+             (!('speechQuirks' in data) || (data.speechQuirks is string && data.speechQuirks.size() <= 800)) &&
+             (!('interestsAndHobbies' in data) || (data.interestsAndHobbies is string && data.interestsAndHobbies.size() <= 800)) &&
+             (!('boundariesAndRules' in data) || (data.boundariesAndRules is string && data.boundariesAndRules.size() <= 1000)) &&
+             (!('sampleDialogues' in data) || (data.sampleDialogues is string && data.sampleDialogues.size() <= 1500)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChatMessage(data, userId, personaId) {
+      return data.userId is string && data.userId == userId &&
+             data.personaId is string && data.personaId == personaId &&
+             data.role in ['user', 'model'] &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 16000 &&
+             data.hasAttachment is bool &&
+             (!('attachmentSummary' in data) || (data.attachmentSummary is string && data.attachmentSummary.size() <= 500)) &&
+             data.providerLabel is string && data.providerLabel.size() >= 1 && data.providerLabel.size() <= 100 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId}/personas/{personaId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(personaId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(personaId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'name', 'tagline', 'category', 'avatarKey',
+                         'personality', 'background', 'roleplayScenario',
+                         'systemPrompt', 'greetingMessage', 'voiceName',
+                         'voiceStyle', 'preferredProviderId', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'name', 'tagline', 'category', 'avatarKey',
+                         'localAvatarPath', 'personality', 'background', 'roleplayScenario',
+                         'systemPrompt', 'greetingMessage', 'voiceName',
+                         'voiceStyle', 'preferredProviderId', 'presetKey',
+                         'appearanceSpec', 'speechQuirks', 'interestsAndHobbies',
+                         'boundariesAndRules', 'sampleDialogues',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidPersona(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(personaId) &&
+                       isValidPersona(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'name', 'tagline', 'category', 'avatarKey', 'localAvatarPath',
+                         'personality', 'background', 'roleplayScenario',
+                         'systemPrompt', 'greetingMessage', 'voiceName',
+                         'voiceStyle', 'preferredProviderId',
+                         'appearanceSpec', 'speechQuirks', 'interestsAndHobbies',
+                         'boundariesAndRules', 'sampleDialogues', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(personaId);
+
+      match /messages/{messageId} {
+        allow list: if isOwner(userId) && isValidId(personaId);
+        allow get: if isOwner(userId) && isValidId(personaId) && isValidId(messageId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(personaId) &&
+                         isValidId(messageId) &&
+                         exists(/databases/$(database)/documents/users/$(userId)/personas/$(personaId)) &&
+                         incoming().keys().hasAll([
+                           'userId', 'personaId', 'role', 'text',
+                           'hasAttachment', 'providerLabel', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'personaId', 'role', 'text',
+                           'hasAttachment', 'attachmentSummary', 'providerLabel', 'createdAt'
+                         ]) &&
+                         isValidChatMessage(incoming(), userId, personaId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(personaId) && isValidId(messageId);
+      }
+    }
+  }
+}
