@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.SpeechInputController
+import com.example.data.local.ResolvedEngineType
 import com.example.ui.components.PersonaAvatar
 import kotlinx.coroutines.delay
 
@@ -73,6 +74,8 @@ fun VoiceCallScreen(
     val isAudioPlaying by viewModel.isAudioPlaying.collectAsStateWithLifecycle()
     val latestReply by viewModel.callLatestReply.collectAsStateWithLifecycle()
     val transientError by viewModel.transientError.collectAsStateWithLifecycle()
+    val resolvedVoiceRoute by viewModel.resolvedVoiceRoute.collectAsStateWithLifecycle()
+    val safetyState by viewModel.safetyAndMediaState.collectAsStateWithLifecycle()
 
     var callSeconds by remember { mutableIntStateOf(0) }
     var isListening by remember { mutableStateOf(false) }
@@ -163,15 +166,23 @@ fun VoiceCallScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onEndCall) {
+                IconButton(
+                    onClick = onEndCall,
+                    modifier = Modifier.testTag("voice_call_back_button")
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back to chat"
                     )
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    val voiceTag = if (resolvedVoiceRoute.engineType == ResolvedEngineType.EXTERNAL_BYOK) {
+                        "VOICE CALL · ${resolvedVoiceRoute.routeSummary.uppercase()}"
+                    } else {
+                        "VOICE CALL · GEMINI TTS"
+                    }
                     Text(
-                        text = "VOICE CALL · GEMINI TTS",
+                        text = if (safetyState.isEffectiveAnyAdultActive) "$voiceTag · 18+" else voiceTag,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -232,7 +243,7 @@ fun VoiceCallScreen(
                 val statusLabel = when {
                     isListening -> "Mendengarkan suara Anda..."
                     isSending -> "Sedang berpikir..."
-                    isSynthesizing -> "Menyiapkan suara Gemini TTS..."
+                    isSynthesizing -> "Menyiapkan suara via ${resolvedVoiceRoute.routeSummary}..."
                     isAudioPlaying -> "Sedang berbicara (${persona?.voiceName ?: "Aoede"})..."
                     else -> "Ketuk mikrofon untuk mulai berbicara"
                 }

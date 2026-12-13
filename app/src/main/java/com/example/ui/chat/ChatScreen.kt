@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Explicit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Mic
@@ -90,6 +91,7 @@ import com.example.audio.SpeechInputController
 import com.example.data.model.ChatMessage
 import com.example.data.model.ExternalProviderConfig
 import com.example.data.model.PersonaCategory
+import com.example.ui.components.AgeVerificationDialog
 import com.example.ui.components.CharacterSpecSheet
 import com.example.ui.components.PersonaAvatar
 import com.example.ui.components.SuggestChipTray
@@ -125,11 +127,14 @@ fun ChatScreen(
     val usageSnapshot by viewModel.usageSnapshot.collectAsStateWithLifecycle()
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val selectedProviderId by viewModel.selectedProviderId.collectAsStateWithLifecycle()
+    val safetyState by viewModel.safetyAndMediaState.collectAsStateWithLifecycle()
+    val resolvedVoiceRoute by viewModel.resolvedVoiceRoute.collectAsStateWithLifecycle()
 
     var inputText by remember { mutableStateOf("") }
     var attachedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var showProviderMenu by remember { mutableStateOf(false) }
     var showSpecSheet by remember { mutableStateOf(false) }
+    var showAgeGateDialog by remember { mutableStateOf(false) }
     var isListeningVoice by remember { mutableStateOf(false) }
     var voiceStatusHint by remember { mutableStateOf<String?>(null) }
     var chatSuggestEnabled by remember { mutableStateOf(false) }
@@ -267,7 +272,12 @@ fun ChatScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${activeProvider?.name ?: "Gemini 4 Hydrogen"} · Tap Spec",
+                                    text = buildString {
+                                        append(activeProvider?.name ?: "Gemini 4 Hydrogen")
+                                        if (safetyState.isEffectiveUnfilteredActive) append(" · Unfiltered")
+                                        if (safetyState.isEffectiveNsfwActive) append(" · NSFW")
+                                        append(" · Tap Spec")
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1,
@@ -350,6 +360,62 @@ fun ChatScreen(
                                     showProviderMenu = false
                                     onOpenMediaStudio()
                                 }
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Explicit, contentDescription = null)
+                                },
+                                text = {
+                                    Text(
+                                        when {
+                                            safetyState.isEffectiveUnfilteredActive -> "Unfiltered: ON (Matikan)"
+                                            safetyState.isAge18Verified -> "Unfiltered: OFF (Aktifkan)"
+                                            else -> "Verifikasi 18+ · Unfiltered"
+                                        }
+                                    )
+                                },
+                                onClick = {
+                                    showProviderMenu = false
+                                    if (!safetyState.isAge18Verified) {
+                                        showAgeGateDialog = true
+                                    } else {
+                                        viewModel.setUnfilteredEnabled(!safetyState.isUnfilteredEnabled)
+                                    }
+                                },
+                                modifier = Modifier.testTag("menu_toggle_unfiltered")
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Explicit, contentDescription = null)
+                                },
+                                text = {
+                                    Text(
+                                        when {
+                                            safetyState.isEffectiveNsfwActive -> "NSFW (18+): ON (Matikan)"
+                                            safetyState.isAge18Verified -> "NSFW (18+): OFF (Aktifkan)"
+                                            else -> "Verifikasi 18+ · NSFW"
+                                        }
+                                    )
+                                },
+                                onClick = {
+                                    showProviderMenu = false
+                                    if (!safetyState.isAge18Verified) {
+                                        showAgeGateDialog = true
+                                    } else {
+                                        viewModel.setNsfwEnabled(!safetyState.isNsfwEnabled)
+                                    }
+                                },
+                                modifier = Modifier.testTag("menu_toggle_18plus")
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Voice: ${resolvedVoiceRoute.routeSummary}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                onClick = { showProviderMenu = false }
                             )
                             DropdownMenuItem(
                                 leadingIcon = {
@@ -597,19 +663,54 @@ fun ChatScreen(
                                 "Balas ke ${persona?.name ?: "Karakter"}"
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
-                        SuggestTogglePill(
-                            checked = chatSuggestEnabled,
-                            onCheckedChange = { enabled ->
-                                chatSuggestEnabled = enabled
-                                if (enabled && chatAiSuggestions.isEmpty()) {
-                                    // Keep instant preset chips visible; user can tap ✨ AI to fetch fresh LLM suggestions
-                                }
-                            },
-                            isLoading = isLoadingChatSuggest,
-                            testTag = "chat_suggest_toggle"
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                onClick = {
+                                    if (!safetyState.isAge18Verified) {
+                                        showAgeGateDialog = true
+                                    } else {
+                                        viewModel.setNsfwUnfilteredEnabled(!safetyState.isNsfwUnfilteredEnabled)
+                                    }
+                                },
+                                shape = RoundedCornerShape(50),
+                                color = if (safetyState.isEffectiveUnfilteredActive) {
+                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                modifier = Modifier.testTag("chat_18plus_toggle")
+                            ) {
+                                Text(
+                                    text = if (safetyState.isEffectiveUnfilteredActive) "18+ ON" else "18+",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (safetyState.isEffectiveUnfilteredActive) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            SuggestTogglePill(
+                                checked = chatSuggestEnabled,
+                                onCheckedChange = { enabled ->
+                                    chatSuggestEnabled = enabled
+                                    if (enabled && chatAiSuggestions.isEmpty()) {
+                                        // Keep instant preset chips visible; user can tap ✨ AI to fetch fresh LLM suggestions
+                                    }
+                                },
+                                isLoading = isLoadingChatSuggest,
+                                testTag = "chat_suggest_toggle"
+                            )
+                        }
                     }
 
                     SuggestChipTray(
@@ -755,6 +856,21 @@ fun ChatScreen(
         onDismiss = viewModel::clearUpgradePrompt,
         onGoToDashboard = onOpenDashboard
     )
+
+    if (showAgeGateDialog) {
+        AgeVerificationDialog(
+            initialBirthYear = safetyState.verifiedBirthYear,
+            onDismiss = { showAgeGateDialog = false },
+            onConfirmAge = { year, month, day, consent ->
+                scope.launch {
+                    val res = viewModel.verifyAdultAge(year, month, day, consent)
+                    if (res.isValidAdult) {
+                        showAgeGateDialog = false
+                    }
+                }
+            }
+        )
+    }
 }
 
 @Composable

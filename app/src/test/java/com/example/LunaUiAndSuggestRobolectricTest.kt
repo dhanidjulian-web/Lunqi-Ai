@@ -1,8 +1,11 @@
 package com.example
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -11,33 +14,49 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.CorePersonaEntry
+import com.example.data.local.CorePersonaGroup
 import com.example.data.local.GUEST_USER_ID
 import com.example.data.local.GuestUsageSnapshot
 import com.example.data.local.LocalMessageEntity
 import com.example.data.local.LocalPersonaEntity
 import com.example.data.local.LunaRoomDatabase
+import com.example.data.local.MediaRouteMode
+import com.example.data.local.MediaRoutingConfig
+import com.example.data.local.SafetyAndMediaState
 import com.example.data.model.ExternalProviderConfig
+import com.example.data.model.GEMINI_PROVIDER_ID
 import com.example.data.model.Persona
 import com.example.data.model.StarterPersonas
 import com.example.data.remote.DiscoveredModel
 import com.example.data.remote.OpenAiCompatibleClient
 import com.example.data.remote.ProviderTestResult
 import com.example.data.repository.AppSession
+import com.example.ui.companions.CorePersonaCatalogContent
+import com.example.ui.components.AgeVerificationDialog
 import com.example.ui.components.CharacterSpecContent
+import com.example.ui.components.MediaRoutingConfigCard
+import com.example.ui.components.SafetyUnfilteredCard
 import com.example.ui.components.SuggestChipTray
 import com.example.ui.components.SuggestTogglePill
 import com.example.ui.components.SuggestableOutlinedTextField
+import com.example.ui.components.UpgradeToDashboardDialog
 import com.example.ui.dashboard.DashboardContent
 import com.example.ui.dashboard.DashboardUiSnapshot
 import com.example.ui.providers.ByokEditorSheetContent
@@ -561,6 +580,402 @@ class LunaUiAndSuggestRobolectricTest {
             savedTuple
         )
     }
+
+    @Test
+    fun `safety unfiltered card opens 18plus age gate blocks minors and unlocks separate unfiltered and nsfw toggles`() {
+        composeRule.setContent {
+            LunaTheme {
+                var safetyState by remember { mutableStateOf(SafetyAndMediaState()) }
+                var showDialog by remember { mutableStateOf(false) }
+
+                Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                    SafetyUnfilteredCard(
+                        safetyState = safetyState,
+                        onOpenAgeVerification = { showDialog = true },
+                        onToggleUnfiltered = { enabled ->
+                            safetyState = safetyState.copy(isUnfilteredEnabled = enabled)
+                        },
+                        onToggleNsfw = { enabled ->
+                            safetyState = safetyState.copy(isNsfwEnabled = enabled)
+                        },
+                        onRevokeVerification = {
+                            safetyState = SafetyAndMediaState()
+                        }
+                    )
+                }
+
+                if (showDialog) {
+                    AgeVerificationDialog(
+                        onDismiss = { showDialog = false },
+                        onConfirmAge = { year, month, day, _ ->
+                            safetyState = safetyState.copy(
+                                isAge18Verified = true,
+                                verifiedBirthYear = year,
+                                verifiedBirthMonth = month,
+                                verifiedBirthDay = day,
+                                isUnfilteredEnabled = true,
+                                isNsfwEnabled = true
+                            )
+                            showDialog = false
+                        }
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        // Clicking locked Unfiltered switch opens 18+ dialog; back button dismisses it
+        composeRule.onNodeWithTag("unfiltered_toggle_switch").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("age_gate_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("age_gate_back_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("age_gate_dialog").assertDoesNotExist()
+
+        // Clicking locked NSFW switch re-opens 18+ dialog
+        composeRule.onNodeWithTag("nsfw_toggle_switch").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("age_gate_dialog").assertIsDisplayed()
+
+        // Minor year (2015) triggers error and disables confirm
+        composeRule.onNodeWithTag("age_birth_year_input").performTextReplacement("2015")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("age_validation_error_text").assertIsDisplayed()
+        composeRule.onNodeWithTag("age_verify_confirm_button").assertIsNotEnabled()
+
+        // Adult year (1995) + consent checkbox enables confirm
+        composeRule.onNodeWithTag("age_birth_year_input").performTextReplacement("1995")
+        composeRule.onNodeWithTag("age_consent_checkbox").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("age_verify_confirm_button").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("age_gate_dialog").assertDoesNotExist()
+        composeRule.onNodeWithTag("revoke_age_verify_button").assertIsDisplayed()
+
+        // Verify independent ON/OFF toggling of Unfiltered and NSFW
+        composeRule.onNodeWithTag("unfiltered_toggle_switch").assertIsOn()
+        composeRule.onNodeWithTag("nsfw_toggle_switch").assertIsOn()
+
+        composeRule.onNodeWithTag("nsfw_toggle_switch").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("unfiltered_toggle_switch").assertIsOn()
+        composeRule.onNodeWithTag("nsfw_toggle_switch").assertIsOff()
+
+        composeRule.onNodeWithTag("unfiltered_toggle_switch").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("unfiltered_toggle_switch").assertIsOff()
+    }
+
+    @Test
+    fun `media routing config card switches voice image video channels to external BYOK`() {
+        val ext = ExternalProviderConfig(
+            id = "byok_custom",
+            name = "Custom Gateway",
+            baseUrl = "https://api.example.com/v1",
+            apiKey = "sk-test-12345",
+            modelId = "gpt-4o-mini",
+            isBuiltInGemini = false
+        )
+        val builtIn = ExternalProviderConfig(
+            id = GEMINI_PROVIDER_ID,
+            name = "Gemini",
+            baseUrl = "https://firebase.google.com",
+            apiKey = "",
+            modelId = "gemini-4-hydrogen",
+            isBuiltInGemini = true
+        )
+
+        composeRule.setContent {
+            LunaTheme {
+                var routing by remember { mutableStateOf(MediaRoutingConfig()) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp)
+                ) {
+                    MediaRoutingConfigCard(
+                        session = AppSession.Authenticated("uid_dhani", "Dhani", "dhani@example.com"),
+                        routing = routing,
+                        activeProviderId = GEMINI_PROVIDER_ID,
+                        providers = listOf(builtIn, ext),
+                        onUpdateRouting = { transform -> routing = transform(routing) }
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("route_voice_mode_${MediaRouteMode.EXTERNAL_BYOK.name}").performScrollTo().performClick()
+        composeRule.onNodeWithTag("route_image_mode_${MediaRouteMode.EXTERNAL_BYOK.name}").performScrollTo().performClick()
+        composeRule.onNodeWithTag("route_video_mode_${MediaRouteMode.EXTERNAL_BYOK.name}").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("route_voice_resolved_summary").performScrollTo().assertTextContains("/audio/speech", substring = true)
+        composeRule.onNodeWithTag("route_image_resolved_summary").performScrollTo().assertTextContains("/images/generations", substring = true)
+        composeRule.onNodeWithTag("route_video_resolved_summary").performScrollTo().assertTextContains("/videos/generations", substring = true)
+    }
+
+    @Test
+    fun `core persona catalog content renders entries and fires chat and import actions`() {
+        val sampleEntries = listOf(
+            CorePersonaEntry(
+                code = "#001",
+                number = 1,
+                slug = "live_ayu_companion",
+                group = CorePersonaGroup.AI_LIVE_GUIDE,
+                subgroup = "Companion Warm",
+                role = "Live companion & harian",
+                pairs = emptyList(),
+                persona = Persona(
+                    id = "core_live_001_live_ayu_companion",
+                    name = "Ayu",
+                    tagline = "Hangat & Ekspresif",
+                    systemPrompt = "You are Ayu.",
+                    greetingMessage = "Hai!"
+                )
+            ),
+            CorePersonaEntry(
+                code = "#002",
+                number = 2,
+                slug = "executor_android_builder",
+                group = CorePersonaGroup.GORO_EXECUTOR,
+                subgroup = "Engineering Executor",
+                role = "Implementasi Compose & Gradle",
+                pairs = listOf("#001"),
+                persona = Persona(
+                    id = "core_executor_002_executor_android_builder",
+                    name = "Bima Executor",
+                    tagline = "Android Builder",
+                    systemPrompt = "You are Bima.",
+                    greetingMessage = "Siap eksekusi!"
+                )
+            )
+        )
+        var chatId = ""
+        var importedId = ""
+
+        composeRule.setContent {
+            LunaTheme {
+                CorePersonaCatalogContent(
+                    entries = sampleEntries,
+                    isLoading = false,
+                    onChat = { chatId = it.persona.id },
+                    onVoiceCall = {},
+                    onVideoCall = {},
+                    onStudio = {},
+                    onSpec = {},
+                    onImport = { importedId = it.persona.id }
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("core_persona_card_core_live_001_live_ayu_companion").assertIsDisplayed()
+        composeRule.onNodeWithTag("core_import_btn_core_live_001_live_ayu_companion").performClick()
+        composeRule.onNodeWithTag("core_persona_catalog_list").performScrollToIndex(1)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("core_chat_btn_core_executor_002_executor_android_builder").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("core_live_001_live_ayu_companion", importedId)
+        assertEquals("core_executor_002_executor_android_builder", chatId)
+    }
+
+    @Test
+    fun `openAiClient synthesizes speech and generates video bytes against local HttpServer`() = runTest {
+        val expectedKey = "sk-media-gateway-999"
+        val mockAudioBytes = byteArrayOf('R'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 'F'.code.toByte(), 1, 2, 3, 4)
+        val mockMp4Bytes = byteArrayOf(0, 0, 0, 24, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte())
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/audio/speech") { exchange ->
+            val auth = exchange.requestHeaders.getFirst("Authorization")
+            if (auth != "Bearer $expectedKey") {
+                exchange.sendResponseHeaders(401, -1)
+            } else {
+                exchange.responseHeaders.add("Content-Type", "audio/mpeg")
+                exchange.sendResponseHeaders(200, mockAudioBytes.size.toLong())
+                exchange.responseBody.use { it.write(mockAudioBytes) }
+            }
+        }
+        server.createContext("/v1/videos/generations") { exchange ->
+            val auth = exchange.requestHeaders.getFirst("Authorization")
+            if (auth != "Bearer $expectedKey") {
+                exchange.sendResponseHeaders(401, -1)
+            } else {
+                val b64 = android.util.Base64.encodeToString(mockMp4Bytes, android.util.Base64.NO_WRAP)
+                val body = """{"data":[{"b64_json":"$b64"}]}""".toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+        }
+        server.start()
+
+        try {
+            val client = OpenAiCompatibleClient()
+            val port = server.address.port
+            val cfg = ExternalProviderConfig(
+                id = "media_gw",
+                name = "Media GW",
+                baseUrl = "http://127.0.0.1:$port/v1",
+                apiKey = expectedKey,
+                modelId = "gpt-4o-mini"
+            )
+
+            val audio = client.synthesizeSpeech(cfg, text = "Halo Dhani!", voice = "nova", modelOverride = "tts-1")
+            assertTrue(audio.contentEquals(mockAudioBytes))
+
+            val video = client.generateVideoBytes(cfg, prompt = "Portrait breathing glow", modelOverride = "sora-2")
+            assertTrue(video.contentEquals(mockMp4Bytes))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `dashboard separate unfiltered and nsfw toggles and back button work`() {
+        var dashboardBackClicks = 0
+        var upgradeDismissed = false
+
+        composeRule.setContent {
+            LunaTheme {
+                var safetyState by remember {
+                    mutableStateOf(
+                        SafetyAndMediaState(
+                            isAge18Verified = true,
+                            verifiedBirthYear = 1995,
+                            isUnfilteredEnabled = true,
+                            isNsfwEnabled = false
+                        )
+                    )
+                }
+                var showUpgrade by remember { mutableStateOf(true) }
+
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    DashboardContent(
+                        snapshot = DashboardUiSnapshot(
+                            session = AppSession.Guest,
+                            usage = GuestUsageSnapshot(),
+                            customPersonaCount = 0,
+                            externalProviderCount = 0,
+                            localGuestCustomPersonaCount = 0,
+                            safetyState = safetyState
+                        ),
+                        onGoogleSignIn = {},
+                        onSignOut = {},
+                        onSyncGuestToCloud = {},
+                        onOpenCompanions = {},
+                        onOpenCreator = {},
+                        onOpenProviders = {},
+                        onOpenMediaStudio = {},
+                        onToggleUnfiltered = { enabled ->
+                            safetyState = safetyState.copy(isUnfilteredEnabled = enabled)
+                        },
+                        onToggleNsfw = { enabled ->
+                            safetyState = safetyState.copy(isNsfwEnabled = enabled)
+                        },
+                        onBack = { dashboardBackClicks++ },
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (showUpgrade) {
+                        UpgradeToDashboardDialog(
+                            message = "Kuota penuh",
+                            onDismiss = {
+                                upgradeDismissed = true
+                                showUpgrade = false
+                            },
+                            onGoToDashboard = {}
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        // Dismiss UpgradeToDashboardDialog via its <- back button
+        composeRule.onNodeWithTag("upgrade_dialog_back_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue(upgradeDismissed)
+
+        // Dashboard header <- back button
+        composeRule.onNodeWithTag("dashboard_back_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, dashboardBackClicks)
+
+        // Dashboard settings: scroll LazyColumn to SafetyUnfilteredCard and toggle Unfiltered & NSFW independently
+        composeRule.onNodeWithTag("dashboard_screen")
+            .performScrollToNode(hasTestTag("unfiltered_toggle_switch"))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("unfiltered_toggle_switch").assertIsOn()
+        composeRule.onNodeWithTag("dashboard_screen")
+            .performScrollToNode(hasTestTag("nsfw_toggle_switch"))
+        composeRule.onNodeWithTag("nsfw_toggle_switch").assertIsOff().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nsfw_toggle_switch").assertIsOn()
+        composeRule.onNodeWithTag("unfiltered_toggle_switch").assertIsOn()
+    }
+
+    @Test
+    fun `window sheets expose working back buttons`() {
+        var specBackClicks = 0
+        var corePickerBackClicks = 0
+        var byokBackClicks = 0
+        val activeSheet = mutableStateOf(0)
+
+        composeRule.setContent {
+            LunaTheme {
+                when (activeSheet.value) {
+                    0 -> CharacterSpecContent(
+                        persona = StarterPersonas.presetsFor("u1").first(),
+                        onEdit = {},
+                        onStartChat = {},
+                        onOpenStudio = {},
+                        onBack = { specBackClicks++ }
+                    )
+                    1 -> com.example.ui.components.CorePersonaPickerSheetContent(
+                        title = "Pilih Core",
+                        entries = emptyList(),
+                        onSelectEntry = {},
+                        onBack = { corePickerBackClicks++ }
+                    )
+                    else -> ByokEditorSheetContent(
+                        initial = null,
+                        isCheckingModels = false,
+                        isProbingModel = false,
+                        endpointResult = null,
+                        modelProbeResult = null,
+                        discoveredModels = emptyList(),
+                        onCheckAndFetchModels = { _, _, _, _ -> },
+                        onTestSelectedModel = { _, _, _, _, _ -> },
+                        onSave = { _, _, _, _, _, _ -> },
+                        onBack = { byokBackClicks++ }
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("spec_sheet_back_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.runOnUiThread { activeSheet.value = 1 }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("core_picker_back_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.runOnUiThread { activeSheet.value = 2 }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("byok_editor_back_button").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, specBackClicks)
+        assertEquals(1, corePickerBackClicks)
+        assertEquals(1, byokBackClicks)
+    }
 }
+
 
 

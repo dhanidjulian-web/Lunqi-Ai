@@ -5,6 +5,7 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.MediaPlayer
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -15,8 +16,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
+import kotlin.coroutines.resume
 
 class WavAudioPlayer {
     private val _isPlaying = MutableStateFlow(false)
@@ -26,7 +30,83 @@ class WavAudioPlayer {
     private var activeTrack: AudioTrack? = null
 
     @Volatile
+    private var activeMediaPlayer: MediaPlayer? = null
+
+    @Volatile
     private var stopRequested = false
+
+    suspend fun playAudioBytes(bytes: ByteArray, context: Context? = null) {
+        if (bytes.isEmpty()) return
+        if (isRiffWav(bytes)) {
+            playWavBytes(bytes)
+        } else if (context != null) {
+            playEncodedAudioBytes(bytes, context)
+        } else {
+            playWavBytes(bytes)
+        }
+    }
+
+    private fun isRiffWav(bytes: ByteArray): Boolean =
+        bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte()
+
+    suspend fun playEncodedAudioBytes(audioBytes: ByteArray, context: Context) = withContext(Dispatchers.IO) {
+        stop()
+        if (audioBytes.isEmpty()) return@withContext
+        stopRequested = false
+        val tempFile = File.createTempFile("luna_tts_", ".mp3", context.cacheDir)
+        try {
+            tempFile.writeBytes(audioBytes)
+            val player = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                setDataSource(tempFile.absolutePath)
+                prepare()
+            }
+            activeMediaPlayer = player
+            _isPlaying.value = true
+
+            suspendCancellableCoroutine<Unit> { cont ->
+                player.setOnCompletionListener {
+                    if (cont.isActive) cont.resume(Unit)
+                }
+                player.setOnErrorListener { _, _, _ ->
+                    if (cont.isActive) cont.resume(Unit)
+                    true
+                }
+                cont.invokeOnCancellation {
+                    try {
+                        player.stop()
+                    } catch (_: Exception) {
+                    }
+                }
+                if (!stopRequested) {
+                    player.start()
+                } else if (cont.isActive) {
+                    cont.resume(Unit)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("WavAudioPlayer", "Encoded audio playback error", e)
+        } finally {
+            try {
+                activeMediaPlayer?.release()
+            } catch (_: Exception) {
+            }
+            activeMediaPlayer = null
+            _isPlaying.value = false
+            tempFile.delete()
+        }
+    }
 
     suspend fun playWavBytes(wavBytes: ByteArray) = withContext(Dispatchers.IO) {
         stop()
@@ -103,6 +183,14 @@ class WavAudioPlayer {
             activeTrack?.stop()
         } catch (_: Exception) {
         }
+        try {
+            activeMediaPlayer?.let { mp ->
+                if (mp.isPlaying) mp.stop()
+                mp.release()
+            }
+        } catch (_: Exception) {
+        }
+        activeMediaPlayer = null
         _isPlaying.value = false
     }
 

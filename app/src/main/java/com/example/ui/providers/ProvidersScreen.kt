@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
@@ -99,6 +100,7 @@ fun ProvidersScreen(
     viewModel: ProvidersViewModel,
     isGuestMode: Boolean = false,
     onOpenDashboard: () -> Unit = {},
+    onBack: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val providers by viewModel.providers.collectAsStateWithLifecycle()
@@ -157,11 +159,26 @@ fun ProvidersScreen(
         ) {
             item {
                 Column {
-                    Text(
-                        text = "BYOK & AI Providers",
-                        style = MaterialTheme.typography.displaySmall,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("providers_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back"
+                            )
+                        }
+                        Text(
+                            text = "BYOK & AI Providers",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "Bring Your Own Key: atur Base URL & API Key OpenAI-compatible, validasi koneksi, lalu cari & pilih model.",
@@ -189,7 +206,7 @@ fun ProvidersScreen(
                             tint = MaterialTheme.colorScheme.secondary
                         )
                         Text(
-                            text = "Seluruh API Key BYOK dienkripsi lokal menggunakan Android Keystore AES-256-GCM dan tidak pernah dikirim ke cloud.",
+                            text = "Seluruh API Key BYOK dienkripsi lokal menggunakan Android Keystore AES-256-GCM. Endpoint yang disimpan juga dapat diarahkan ke modul Voice (/audio/speech), Image (/images/generations), dan Video (/videos/generations) lewat Dashboard atau Media Studio.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
@@ -283,6 +300,7 @@ fun ProvidersScreen(
                 onTestSelectedModel = { name, url, key, model, temp ->
                     viewModel.testSelectedModelInEditor(name, url, key, model, temp)
                 },
+                onBack = { showEditorSheet = false },
                 onSave = { name, url, key, model, temp, activate ->
                     val saved = viewModel.saveExternalProvider(
                         existingId = editingProvider?.id,
@@ -313,6 +331,7 @@ fun ProvidersScreen(
                 isLoading = isTestingInEditor,
                 testResult = editorTestResult,
                 discoveredModels = discoveredModels,
+                onBack = { pickingModelForProvider = null },
                 onRefresh = { viewModel.fetchModelsForSavedProvider(targetProvider) },
                 onSelectModel = { modelId ->
                     viewModel.applyModelToSavedProvider(targetProvider, modelId)
@@ -510,7 +529,8 @@ fun ByokEditorSheetContent(
     },
     onCheckAndFetchModels: (String, String, String, String) -> Unit,
     onTestSelectedModel: (String, String, String, String, Float) -> Unit,
-    onSave: (String, String, String, String, Float, Boolean) -> Unit
+    onSave: (String, String, String, String, Float, Boolean) -> Unit,
+    onBack: () -> Unit = {}
 ) {
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var baseUrl by remember { mutableStateOf(initial?.baseUrl ?: "https://api.openai.com/v1") }
@@ -534,10 +554,26 @@ fun ByokEditorSheetContent(
             .testTag("byok_editor_sheet"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = if (initial == null) "Tambah BYOK OpenAI-Compatible" else "Edit Konfigurasi BYOK",
-            style = MaterialTheme.typography.headlineSmall
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.testTag("byok_editor_back_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back"
+                )
+            }
+            Text(
+                text = if (initial == null) "Tambah BYOK OpenAI-Compatible" else "Edit Konfigurasi BYOK",
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.weight(1f)
+            )
+        }
 
         Text(
             text = "1. Pilih Preset atau Isi Endpoint Manual:",
@@ -996,7 +1032,8 @@ private fun SavedProviderModelPickerSheet(
     testResult: ProviderTestResult?,
     discoveredModels: List<DiscoveredModel>,
     onRefresh: () -> Unit,
-    onSelectModel: (String) -> Unit
+    onSelectModel: (String) -> Unit,
+    onBack: () -> Unit = {}
 ) {
     var query by remember { mutableStateOf("") }
     var family by remember { mutableStateOf("Semua") }
@@ -1012,6 +1049,15 @@ private fun SavedProviderModelPickerSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.testTag("saved_picker_back_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back"
+                )
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Pilih Model · ${provider.name}",

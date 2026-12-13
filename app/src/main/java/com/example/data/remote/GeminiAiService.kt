@@ -9,6 +9,8 @@ import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.AspectRatio
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.GenerativeBackend
+import com.google.firebase.ai.type.HarmBlockThreshold
+import com.google.firebase.ai.type.HarmCategory
 import com.google.firebase.ai.type.ImageConfig
 import com.google.firebase.ai.type.ImagePart
 import com.google.firebase.ai.type.ImageSize
@@ -17,6 +19,7 @@ import com.google.firebase.ai.type.PublicPreviewAPI
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseModality
+import com.google.firebase.ai.type.SafetySetting
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.SpeechConfig
@@ -66,11 +69,35 @@ class GeminiAiService {
         )
     }
 
+    private fun buildSafetySettings(
+        unfilteredAdultMode: Boolean,
+        nsfwMode: Boolean = false
+    ): List<SafetySetting> {
+        val generalThreshold = if (unfilteredAdultMode || nsfwMode) {
+            HarmBlockThreshold.NONE
+        } else {
+            HarmBlockThreshold.MEDIUM_AND_ABOVE
+        }
+        val sexualThreshold = if (nsfwMode) {
+            HarmBlockThreshold.NONE
+        } else {
+            HarmBlockThreshold.MEDIUM_AND_ABOVE
+        }
+        return listOf(
+            SafetySetting(HarmCategory.HARASSMENT, generalThreshold),
+            SafetySetting(HarmCategory.HATE_SPEECH, generalThreshold),
+            SafetySetting(HarmCategory.SEXUALLY_EXPLICIT, sexualThreshold),
+            SafetySetting(HarmCategory.DANGEROUS_CONTENT, generalThreshold)
+        )
+    }
+
     private fun createGenerativeModel(
         modelName: String,
         level: ThinkingLevel,
         systemPrompt: String,
-        temperature: Float
+        temperature: Float,
+        unfilteredAdultMode: Boolean = false,
+        nsfwMode: Boolean = false
     ): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = modelName,
@@ -80,6 +107,10 @@ class GeminiAiService {
                     thinkingLevel = level
                 }
             },
+            safetySettings = buildSafetySettings(
+                unfilteredAdultMode = unfilteredAdultMode,
+                nsfwMode = nsfwMode
+            ),
             systemInstruction = content { text(systemPrompt) }
         )
 
@@ -132,7 +163,9 @@ class GeminiAiService {
         history: List<ChatMessage>,
         userMessage: String,
         imageBitmap: Bitmap? = null,
-        temperature: Float = 0.85f
+        temperature: Float = 0.85f,
+        unfilteredAdultMode: Boolean = false,
+        nsfwMode: Boolean = false
     ): Flow<String> = flow {
         val hasImage = imageBitmap != null
         val primaryModelName = if (hasImage) VISION_MODEL else CHAT_MODEL
@@ -140,13 +173,17 @@ class GeminiAiService {
             modelName = primaryModelName,
             level = ThinkingLevel.LOW,
             systemPrompt = systemPrompt,
-            temperature = temperature
+            temperature = temperature,
+            unfilteredAdultMode = unfilteredAdultMode,
+            nsfwMode = nsfwMode
         )
         val fallbackModel = createGenerativeModel(
             modelName = FALLBACK_MODEL,
             level = ThinkingLevel.MINIMAL,
             systemPrompt = systemPrompt,
-            temperature = temperature
+            temperature = temperature,
+            unfilteredAdultMode = unfilteredAdultMode,
+            nsfwMode = nsfwMode
         )
 
         val mappedHistory: List<Content> = history
@@ -257,7 +294,9 @@ class GeminiAiService {
         prompt: String,
         aspectRatioKey: String = "1:1",
         baseBitmap: Bitmap? = null,
-        studioQuality: Boolean = false
+        studioQuality: Boolean = false,
+        unfilteredAdultMode: Boolean = false,
+        nsfwMode: Boolean = false
     ): Bitmap {
         val ratio = when (aspectRatioKey) {
             "3:4" -> AspectRatio.PORTRAIT_3x4
@@ -271,14 +310,17 @@ class GeminiAiService {
                 .setImageSize(ImageSize.SIZE_1K)
                 .build()
         }
+        val safety = buildSafetySettings(unfilteredAdultMode = unfilteredAdultMode, nsfwMode = nsfwMode)
         val primaryName = if (studioQuality) IMAGE_PRO_MODEL else IMAGE_MODEL
         val primaryModel = Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
             modelName = primaryName,
-            generationConfig = config
+            generationConfig = config,
+            safetySettings = safety
         )
         val fallbackModel = Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
             modelName = IMAGE_FALLBACK_MODEL,
-            generationConfig = config
+            generationConfig = config,
+            safetySettings = safety
         )
 
         val requestContent = if (baseBitmap != null) {

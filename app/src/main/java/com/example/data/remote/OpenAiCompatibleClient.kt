@@ -63,6 +63,8 @@ class OpenAiCompatibleClient {
             "/chat/completions",
             "/completions",
             "/images/generations",
+            "/audio/speech",
+            "/videos/generations",
             "/models"
         )
         for (suffix in suffixes) {
@@ -499,6 +501,97 @@ class OpenAiCompatibleClient {
                 }
             }
             throw IllegalStateException("${config.name} returned neither b64_json nor url.")
+        }
+    }
+
+    suspend fun synthesizeSpeech(
+        config: ExternalProviderConfig,
+        text: String,
+        voice: String = "nova",
+        modelOverride: String = "tts-1"
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val base = normalizeBaseUrl(config.baseUrl)
+        val cleanText = text
+            .replace(Regex("\\*[^*]{1,80}\\*"), "")
+            .replace(Regex("[#*_`~]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(1500)
+        require(cleanText.isNotBlank()) { "Nothing to speak." }
+
+        val payload = JSONObject().apply {
+            put("model", modelOverride.ifBlank { "tts-1" })
+            put("input", cleanText)
+            put("voice", voice.ifBlank { "nova" })
+            put("response_format", "wav")
+        }
+
+        val reqBuilder = Request.Builder()
+            .url("$base/audio/speech")
+            .header("Accept", "audio/wav, audio/mpeg, application/octet-stream")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+        if (config.apiKey.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer ${config.apiKey.trim()}")
+        }
+
+        client.newCall(reqBuilder.build()).execute().use { response ->
+            val bytes = response.body?.bytes() ?: ByteArray(0)
+            if (!response.isSuccessful) {
+                val rawErr = runCatching { String(bytes, Charsets.UTF_8) }.getOrDefault("")
+                val msg = extractErrorMessage(rawErr, "HTTP ${response.code}")
+                throw IllegalStateException("${config.name} TTS error (${response.code}): $msg")
+            }
+            if (bytes.isEmpty()) {
+                throw IllegalStateException("${config.name} /audio/speech returned empty audio.")
+            }
+            bytes
+        }
+    }
+
+    suspend fun generateVideoBytes(
+        config: ExternalProviderConfig,
+        prompt: String,
+        modelOverride: String = "sora-2"
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val base = normalizeBaseUrl(config.baseUrl)
+        val payload = JSONObject().apply {
+            put("model", modelOverride.ifBlank { "sora-2" })
+            put("prompt", prompt)
+            put("duration", 4)
+        }
+
+        val reqBuilder = Request.Builder()
+            .url("$base/videos/generations")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+        if (config.apiKey.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer ${config.apiKey.trim()}")
+        }
+
+        client.newCall(reqBuilder.build()).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val msg = extractErrorMessage(raw, "HTTP ${response.code}")
+                throw IllegalStateException("${config.name} video error (${response.code}): $msg")
+            }
+            val json = JSONObject(raw)
+            val data = json.optJSONArray("data")
+            val first = if (data != null && data.length() > 0) data.getJSONObject(0) else json
+            val b64 = first.optString("b64_json", "")
+            if (b64.isNotBlank()) {
+                return@withContext Base64.decode(b64, Base64.DEFAULT)
+            }
+            val url = first.optString("url", "")
+            if (url.isNotBlank()) {
+                val dlReq = Request.Builder().url(url).get().build()
+                client.newCall(dlReq).execute().use { dlResp ->
+                    if (!dlResp.isSuccessful) {
+                        throw IllegalStateException("Failed to download generated video (${dlResp.code}).")
+                    }
+                    return@withContext dlResp.body?.bytes()
+                        ?: throw IllegalStateException("Empty downloaded video.")
+                }
+            }
+            throw IllegalStateException("${config.name} /videos/generations did not return b64_json or url.")
         }
     }
 

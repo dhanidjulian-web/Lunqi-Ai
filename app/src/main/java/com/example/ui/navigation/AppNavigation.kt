@@ -1,5 +1,6 @@
 package com.example.ui.navigation
 
+import android.app.Activity
 import android.net.Uri
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -47,9 +48,12 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
 import com.example.audio.WavAudioPlayer
+import android.content.Context
+import com.example.data.local.CorePersonaCatalogRepository
 import com.example.data.local.GuestQuotaManager
 import com.example.data.local.LunaRoomDatabase
 import com.example.data.local.ProviderVaultRepository
+import com.example.data.local.UserSafetyAndMediaPreferences
 import com.example.data.remote.GeminiAiService
 import com.example.data.remote.OpenAiCompatibleClient
 import com.example.data.repository.AppSession
@@ -195,16 +199,19 @@ private fun MainAppShell(session: AppSession) {
     val openAiClient = remember { OpenAiCompatibleClient() }
     val quotaManager = remember(appContext) { GuestQuotaManager(appContext) }
     val providerVault = remember(appContext) { ProviderVaultRepository(appContext) }
+    val coreCatalog = remember(appContext) { CorePersonaCatalogRepository(appContext) }
+    val safetyPrefs = remember(appContext) { UserSafetyAndMediaPreferences(appContext) }
     val localDb = remember(appContext) { LunaRoomDatabase.getInstance(appContext) }
     val firestoreRepo = remember(appContext) {
         val db = FirebaseFirestore.getInstance(appContext.getString(R.string.firestore_database_id))
         FirestoreRepository(db)
     }
-    val companionRepository = remember(session, localDb, firestoreRepo) {
+    val companionRepository = remember(session, localDb, firestoreRepo, coreCatalog) {
         CompanionRepository(
             localDb = localDb,
             firestoreRepository = firestoreRepo,
-            session = session
+            session = session,
+            coreCatalog = coreCatalog
         )
     }
 
@@ -218,7 +225,9 @@ private fun MainAppShell(session: AppSession) {
                 CompanionsViewModel(
                     repository = companionRepository,
                     quotaManager = quotaManager,
-                    isGuestMode = isGuestMode
+                    isGuestMode = isGuestMode,
+                    coreCatalog = coreCatalog,
+                    safetyPrefs = safetyPrefs
                 )
             }
         }
@@ -321,6 +330,11 @@ private fun MainAppShell(session: AppSession) {
                     composable(AppRoutes.COMPANIONS) {
                         CompanionsScreen(
                             viewModel = companionsViewModel,
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    (context as? Activity)?.moveTaskToBack(true)
+                                }
+                            },
                             onOpenChat = { id -> navController.navigate(AppRoutes.chatRoute(id)) },
                             onOpenVoiceCall = { id -> navController.navigate(AppRoutes.voiceCallRoute(id)) },
                             onOpenVideoCall = { id -> navController.navigate(AppRoutes.videoCallRoute(id)) },
@@ -346,7 +360,11 @@ private fun MainAppShell(session: AppSession) {
                                         audioPlayer = WavAudioPlayer(),
                                         currentUserId = sessionId,
                                         isGuestMode = isGuestMode,
-                                        personaIdToEdit = null
+                                        personaIdToEdit = null,
+                                        coreCatalog = coreCatalog,
+                                        safetyPrefs = safetyPrefs,
+                                        appContext = appContext,
+                                        session = session
                                     )
                                 }
                             }
@@ -362,7 +380,11 @@ private fun MainAppShell(session: AppSession) {
                         }
                         CharacterCreatorScreen(
                             viewModel = creatorVm,
-                            onBack = null,
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navigateTab(AppRoutes.COMPANIONS)
+                                }
+                            },
                             onOpenMediaStudio = { pid, draftName, draftDetails ->
                                 navController.navigate(
                                     AppRoutes.mediaStudioRoute(
@@ -396,7 +418,11 @@ private fun MainAppShell(session: AppSession) {
                                         audioPlayer = WavAudioPlayer(),
                                         currentUserId = sessionId,
                                         isGuestMode = isGuestMode,
-                                        personaIdToEdit = editId
+                                        personaIdToEdit = editId,
+                                        coreCatalog = coreCatalog,
+                                        safetyPrefs = safetyPrefs,
+                                        appContext = appContext,
+                                        session = session
                                     )
                                 }
                             }
@@ -434,6 +460,11 @@ private fun MainAppShell(session: AppSession) {
                         ProvidersScreen(
                             viewModel = providersViewModel,
                             isGuestMode = isGuestMode,
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navigateTab(AppRoutes.COMPANIONS)
+                                }
+                            },
                             onOpenDashboard = openDashboardFromAnywhere
                         )
                     }
@@ -444,12 +475,18 @@ private fun MainAppShell(session: AppSession) {
                             companionRepository = companionRepository,
                             quotaManager = quotaManager,
                             providerVault = providerVault,
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navigateTab(AppRoutes.COMPANIONS)
+                                }
+                            },
                             onOpenCompanions = { navigateTab(AppRoutes.COMPANIONS) },
                             onOpenCreator = { navigateTab(AppRoutes.CREATOR_TAB) },
                             onOpenProviders = { navigateTab(AppRoutes.PROVIDERS) },
                             onOpenMediaStudio = {
                                 navController.navigate(AppRoutes.mediaStudioRoute())
-                            }
+                            },
+                            safetyPrefs = safetyPrefs
                         )
                     }
 
@@ -459,8 +496,9 @@ private fun MainAppShell(session: AppSession) {
                     ) { entry ->
                         val pid = entry.arguments?.getString("personaId").orEmpty()
                         val chatVm = rememberChatViewModel(
-                            sessionId = sessionId,
-                            isGuestMode = isGuestMode,
+                            session = session,
+                            appContext = appContext,
+                            safetyPrefs = safetyPrefs,
                             personaId = pid,
                             repository = companionRepository,
                             quotaManager = quotaManager,
@@ -515,7 +553,10 @@ private fun MainAppShell(session: AppSession) {
                                         isGuestMode = isGuestMode,
                                         initialPersonaId = pid,
                                         initialDraftName = draftName,
-                                        initialDraftDetails = draftDetails
+                                        initialDraftDetails = draftDetails,
+                                        safetyPrefs = safetyPrefs,
+                                        session = session,
+                                        coreCatalog = coreCatalog
                                     )
                                 }
                             }
@@ -523,8 +564,9 @@ private fun MainAppShell(session: AppSession) {
 
                         val chatVmForSend = if (fromChat && !pid.isNullOrBlank()) {
                             rememberChatViewModel(
-                                sessionId = sessionId,
-                                isGuestMode = isGuestMode,
+                                session = session,
+                                appContext = appContext,
+                                safetyPrefs = safetyPrefs,
                                 personaId = pid,
                                 repository = companionRepository,
                                 quotaManager = quotaManager,
@@ -563,8 +605,9 @@ private fun MainAppShell(session: AppSession) {
                     ) { entry ->
                         val pid = entry.arguments?.getString("personaId").orEmpty()
                         val chatVm = rememberChatViewModel(
-                            sessionId = sessionId,
-                            isGuestMode = isGuestMode,
+                            session = session,
+                            appContext = appContext,
+                            safetyPrefs = safetyPrefs,
                             personaId = pid,
                             repository = companionRepository,
                             quotaManager = quotaManager,
@@ -588,8 +631,9 @@ private fun MainAppShell(session: AppSession) {
                     ) { entry ->
                         val pid = entry.arguments?.getString("personaId").orEmpty()
                         val chatVm = rememberChatViewModel(
-                            sessionId = sessionId,
-                            isGuestMode = isGuestMode,
+                            session = session,
+                            appContext = appContext,
+                            safetyPrefs = safetyPrefs,
                             personaId = pid,
                             repository = companionRepository,
                             quotaManager = quotaManager,
@@ -610,8 +654,9 @@ private fun MainAppShell(session: AppSession) {
 
 @Composable
 private fun rememberChatViewModel(
-    sessionId: String,
-    isGuestMode: Boolean,
+    session: AppSession,
+    appContext: Context,
+    safetyPrefs: UserSafetyAndMediaPreferences,
     personaId: String,
     repository: CompanionRepository,
     quotaManager: GuestQuotaManager,
@@ -619,6 +664,8 @@ private fun rememberChatViewModel(
     geminiAiService: GeminiAiService,
     openAiClient: OpenAiCompatibleClient
 ): ChatViewModel {
+    val sessionId = session.effectiveUserId
+    val isGuestMode = session.isGuest
     return viewModel(
         key = "chat_${sessionId}_$personaId",
         factory = viewModelFactory {
@@ -631,7 +678,10 @@ private fun rememberChatViewModel(
                     openAiClient = openAiClient,
                     audioPlayer = WavAudioPlayer(),
                     isGuestMode = isGuestMode,
-                    personaId = personaId
+                    personaId = personaId,
+                    appContext = appContext,
+                    session = session,
+                    safetyPrefs = safetyPrefs
                 )
             }
         }

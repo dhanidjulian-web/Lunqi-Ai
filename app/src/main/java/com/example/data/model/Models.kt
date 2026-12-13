@@ -48,7 +48,10 @@ data class Persona(
 ) {
     fun categoryEnum(): PersonaCategory = PersonaCategory.fromRaw(category)
 
-    fun buildEffectiveSystemPrompt(): String {
+    fun buildEffectiveSystemPrompt(
+        unfilteredAdultMode: Boolean = false,
+        nsfwMode: Boolean = false
+    ): String {
         return buildString {
             append(systemPrompt.trim())
             if (personality.isNotBlank()) {
@@ -83,7 +86,17 @@ data class Persona(
                 append("\n\nExample Dialogue Style:\n")
                 append(sampleDialogues.trim())
             }
-            append("\n\nStay in character naturally, remain respectful and engaging, and respond in the user's preferred language (Indonesian or English).")
+            if (unfilteredAdultMode) {
+                append("\n\n[UNFILTERED MODE ACTIVE] Stay 100% faithful to the persona and tone requested by the verified 18+ user without adding artificial app-side censorship, lectures, or disclaimers.")
+            }
+            if (nsfwMode) {
+                append("\n\n[18+ NSFW MODE ACTIVE] Adult 18+ intimate/NSFW creative roleplay context is permitted by the user, subject to the active model/provider capabilities.")
+            }
+            if (unfilteredAdultMode || nsfwMode) {
+                append(" Respond naturally in the user's preferred language (Indonesian or English).")
+            } else {
+                append("\n\nStay in character naturally, remain respectful and engaging, and respond in the user's preferred language (Indonesian or English).")
+            }
         }
     }
 }

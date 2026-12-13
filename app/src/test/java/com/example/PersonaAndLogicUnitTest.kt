@@ -1,5 +1,15 @@
 package com.example
 
+import com.example.data.local.AgeVerificationPolicy
+import com.example.data.local.CorePersonaCatalogParser
+import com.example.data.local.CorePersonaGroup
+import com.example.data.local.MediaRouteMode
+import com.example.data.local.MediaRoutingConfig
+import com.example.data.local.MediaRoutingResolver
+import com.example.data.local.ResolvedEngineType
+import com.example.data.model.GEMINI_PROVIDER_ID
+import java.io.File
+import java.util.Calendar
 import com.example.data.local.GUEST_USER_ID
 import com.example.data.local.GuestLimits
 import com.example.data.local.GuestUsageSnapshot
@@ -50,6 +60,20 @@ class PersonaAndLogicUnitTest {
         assertTrue(compiled.contains("Active Roleplay Scenario: Evening coffee on the balcony"))
         assertTrue(compiled.contains("Character Rules & Boundaries: Stay supportive"))
         assertTrue(compiled.contains("Example Dialogue Style:\nUser: Capek."))
+        assertFalse(compiled.contains("[UNFILTERED MODE ACTIVE]"))
+        assertFalse(compiled.contains("[18+ NSFW MODE ACTIVE]"))
+
+        val unfilteredOnly = persona.buildEffectiveSystemPrompt(unfilteredAdultMode = true, nsfwMode = false)
+        assertTrue(unfilteredOnly.contains("[UNFILTERED MODE ACTIVE]"))
+        assertFalse(unfilteredOnly.contains("[18+ NSFW MODE ACTIVE]"))
+
+        val nsfwOnly = persona.buildEffectiveSystemPrompt(unfilteredAdultMode = false, nsfwMode = true)
+        assertFalse(nsfwOnly.contains("[UNFILTERED MODE ACTIVE]"))
+        assertTrue(nsfwOnly.contains("[18+ NSFW MODE ACTIVE]"))
+
+        val both = persona.buildEffectiveSystemPrompt(unfilteredAdultMode = true, nsfwMode = true)
+        assertTrue(both.contains("[UNFILTERED MODE ACTIVE]"))
+        assertTrue(both.contains("[18+ NSFW MODE ACTIVE]"))
     }
 
     @Test
@@ -249,6 +273,157 @@ class PersonaAndLogicUnitTest {
         assertFalse(remoteHttp.isLocalHost)
         assertTrue(remoteHttp.warningMessage?.contains("https://") == true)
     }
+
+    @Test
+    fun `corePersonaCatalogParser parses all 525 personas from asset markdown with unique IDs`() {
+        val candidates = listOf(
+            File("src/main/assets/core_525_personas.md"),
+            File("app/src/main/assets/core_525_personas.md")
+        )
+        val assetFile = candidates.firstOrNull { it.exists() }
+            ?: error("Could not find core_525_personas.md in ${candidates.map { it.absolutePath }}")
+
+        val entries = CorePersonaCatalogParser.parse(assetFile.readText(), userId = GUEST_USER_ID)
+        assertEquals(525, entries.size)
+        assertEquals(25, entries.count { it.group == CorePersonaGroup.AI_LIVE_GUIDE })
+        assertEquals(250, entries.count { it.group == CorePersonaGroup.MUSYAWARAH_PLANNER })
+        assertEquals(250, entries.count { it.group == CorePersonaGroup.GORO_EXECUTOR })
+
+        val uniqueIds = entries.map { it.persona.id }.toSet()
+        assertEquals(525, uniqueIds.size)
+        entries.forEach { entry ->
+            assertTrue("Blank name for ${entry.code}", entry.persona.name.isNotBlank())
+            assertTrue("Blank systemPrompt for ${entry.code}", entry.persona.systemPrompt.isNotBlank())
+            assertTrue("Blank greeting for ${entry.code}", entry.persona.greetingMessage.isNotBlank())
+        }
+    }
+
+    @Test
+    fun `ageVerificationPolicy enforces 18+ calendar boundary and adult consent`() {
+        val fixedToday = Calendar.getInstance().apply {
+            set(2026, Calendar.JUNE, 15, 12, 0, 0)
+        }
+
+        // Minor (17 years old)
+        val minor = AgeVerificationPolicy.validateBirthDate(
+            birthYear = 2009,
+            birthMonth = 6,
+            birthDay = 15,
+            adultConsentConfirmed = true,
+            calendar = fixedToday
+        )
+        assertFalse(minor.isValidAdult)
+        assertEquals(17, minor.computedAge)
+        assertTrue(minor.errorMessage?.contains("18+") == true)
+
+        // One day before 18th birthday -> still 17
+        val dayBefore18 = AgeVerificationPolicy.validateBirthDate(
+            birthYear = 2008,
+            birthMonth = 6,
+            birthDay = 16,
+            adultConsentConfirmed = true,
+            calendar = fixedToday
+        )
+        assertFalse(dayBefore18.isValidAdult)
+        assertEquals(17, dayBefore18.computedAge)
+
+        // Exact 18th birthday without consent checkbox -> rejected
+        val noConsent = AgeVerificationPolicy.validateBirthDate(
+            birthYear = 2008,
+            birthMonth = 6,
+            birthDay = 15,
+            adultConsentConfirmed = false,
+            calendar = fixedToday
+        )
+        assertFalse(noConsent.isValidAdult)
+        assertEquals(18, noConsent.computedAge)
+
+        // Exact 18th birthday with consent checkbox -> valid adult
+        val exactAdult = AgeVerificationPolicy.validateBirthDate(
+            birthYear = 2008,
+            birthMonth = 6,
+            birthDay = 15,
+            adultConsentConfirmed = true,
+            calendar = fixedToday
+        )
+        assertTrue(exactAdult.isValidAdult)
+        assertEquals(18, exactAdult.computedAge)
+        assertEquals(null, exactAdult.errorMessage)
+    }
+
+    @Test
+    fun `mediaRoutingResolver switches between Gemini and BYOK based on config and Google session`() {
+        val extProvider = ExternalProviderConfig(
+            id = "byok_openai",
+            name = "OpenAI Gateway",
+            baseUrl = "https://api.openai.com/v1",
+            apiKey = "sk-test-123456",
+            modelId = "gpt-4o-mini",
+            isBuiltInGemini = false
+        )
+        val builtIn = ExternalProviderConfig(
+            id = GEMINI_PROVIDER_ID,
+            name = "Gemini Built-in",
+            baseUrl = "https://firebase.google.com",
+            apiKey = "",
+            modelId = "gemini-4-hydrogen",
+            isBuiltInGemini = true
+        )
+        val providers = listOf(builtIn, extProvider)
+        val guest = AppSession.Guest
+        val googleAuthed = AppSession.Authenticated(uid = "g_1", displayName = "Dhani", email = "dhani@example.com")
+
+        // 1. AUTO_FOLLOW_ACTIVE with Gemini active -> Voice/Image Gemini; Guest Video Reel locked
+        val defaultCfg = MediaRoutingConfig()
+        val guestVoice = MediaRoutingResolver.resolveVoiceRoute(defaultCfg, guest, GEMINI_PROVIDER_ID, providers)
+        assertEquals(ResolvedEngineType.BUILTIN_GEMINI, guestVoice.engineType)
+        assertEquals("gemini-3.8-flash-lite-tts", guestVoice.effectiveModelId)
+
+        val googleVoice = MediaRoutingResolver.resolveVoiceRoute(defaultCfg, googleAuthed, GEMINI_PROVIDER_ID, providers)
+        assertEquals(ResolvedEngineType.BUILTIN_GEMINI, googleVoice.engineType)
+        assertEquals("gemini-3.8-flash-tts", googleVoice.effectiveModelId)
+
+        val guestVideoLocked = MediaRoutingResolver.resolveVideoRoute(defaultCfg, guest, GEMINI_PROVIDER_ID, providers)
+        assertFalse(guestVideoLocked.isAllowed)
+        assertTrue(guestVideoLocked.lockedReason != null)
+
+        val googleVideoUnlocked = MediaRoutingResolver.resolveVideoRoute(defaultCfg, googleAuthed, GEMINI_PROVIDER_ID, providers)
+        assertTrue(googleVideoUnlocked.isAllowed)
+
+        // 2. AUTO_FOLLOW_ACTIVE when active provider is BYOK -> routes Voice/Image/Video to BYOK
+        val autoExtVoice = MediaRoutingResolver.resolveVoiceRoute(defaultCfg, guest, "byok_openai", providers)
+        assertEquals(ResolvedEngineType.EXTERNAL_BYOK, autoExtVoice.engineType)
+        assertEquals("tts-1", autoExtVoice.effectiveModelId)
+
+        val autoExtImage = MediaRoutingResolver.resolveImageRoute(defaultCfg, guest, "byok_openai", providers)
+        assertEquals(ResolvedEngineType.EXTERNAL_BYOK, autoExtImage.engineType)
+        assertEquals("gpt-image-1", autoExtImage.effectiveModelId)
+
+        // 3. Explicit EXTERNAL_BYOK routing overrides active Gemini provider
+        val forcedExtCfg = MediaRoutingConfig(
+            voiceRouteMode = MediaRouteMode.EXTERNAL_BYOK,
+            voiceProviderId = "byok_openai",
+            voiceExternalModel = "tts-1-hd",
+            imageRouteMode = MediaRouteMode.EXTERNAL_BYOK,
+            imageProviderId = "byok_openai",
+            imageExternalModel = "dall-e-3",
+            videoRouteMode = MediaRouteMode.EXTERNAL_BYOK,
+            videoProviderId = "byok_openai",
+            videoExternalModel = "sora-2"
+        )
+        assertEquals("tts-1-hd", MediaRoutingResolver.resolveVoiceRoute(forcedExtCfg, googleAuthed, GEMINI_PROVIDER_ID, providers).effectiveModelId)
+        assertEquals("dall-e-3", MediaRoutingResolver.resolveImageRoute(forcedExtCfg, googleAuthed, GEMINI_PROVIDER_ID, providers).effectiveModelId)
+        assertEquals("sora-2", MediaRoutingResolver.resolveVideoRoute(forcedExtCfg, googleAuthed, GEMINI_PROVIDER_ID, providers).effectiveModelId)
+
+        // 4. Pro Image auto-selection when Google Signed In
+        val proImgCfg = MediaRoutingConfig(
+            imageRouteMode = MediaRouteMode.BUILTIN_GEMINI,
+            imageUseProWhenGoogleSignedIn = true
+        )
+        assertEquals("gemini-3-pro-image", MediaRoutingResolver.resolveImageRoute(proImgCfg, googleAuthed, GEMINI_PROVIDER_ID, providers).effectiveModelId)
+        assertEquals("gemini-nano-banana-2.1", MediaRoutingResolver.resolveImageRoute(proImgCfg, guest, GEMINI_PROVIDER_ID, providers).effectiveModelId)
+    }
 }
+
 
 

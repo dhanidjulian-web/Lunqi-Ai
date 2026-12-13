@@ -86,6 +86,8 @@ fun VideoCallScreen(
     val isSynthesizing by viewModel.isSynthesizingAudio.collectAsStateWithLifecycle()
     val latestReply by viewModel.callLatestReply.collectAsStateWithLifecycle()
     val transientError by viewModel.transientError.collectAsStateWithLifecycle()
+    val resolvedVoiceRoute by viewModel.resolvedVoiceRoute.collectAsStateWithLifecycle()
+    val safetyState by viewModel.safetyAndMediaState.collectAsStateWithLifecycle()
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -265,7 +267,10 @@ fun VideoCallScreen(
                         color = Color.Black.copy(alpha = 0.48f),
                         shape = CircleShape
                     ) {
-                        IconButton(onClick = onEndCall) {
+                        IconButton(
+                            onClick = onEndCall,
+                            modifier = Modifier.testTag("video_call_back_button")
+                        ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Back",
@@ -290,7 +295,12 @@ fun VideoCallScreen(
                                     .background(Color(0xFF5CE0A8))
                             )
                             Text(
-                                text = "$formattedTimer · ${if (isAudioPlaying) "Speaking" else "Live"}",
+                                text = buildString {
+                                    append(formattedTimer)
+                                    append(" · ")
+                                    append(if (isAudioPlaying) "Speaking" else "Live")
+                                    if (safetyState.isEffectiveAnyAdultActive) append(" · 18+")
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Color.White.copy(alpha = 0.85f)
                             )
@@ -347,8 +357,8 @@ fun VideoCallScreen(
                     Column(modifier = Modifier.padding(16.dp)) {
                         val stateBadge = when {
                             isListening -> "Mendengarkan suara Anda..."
-                            isSending -> "Memproses dengan Gemini Vision / Chat..."
-                            isSynthesizing -> "Menyiapkan suara Gemini TTS..."
+                            isSending -> "Memproses dengan Vision / Chat AI..."
+                            isSynthesizing -> "Menyiapkan suara via ${resolvedVoiceRoute.routeSummary}..."
                             isAudioPlaying -> "Sedang berbicara..."
                             else -> "Ketuk Kamera untuk berbagi tampilan ke ${p?.name ?: "AI"}"
                         }

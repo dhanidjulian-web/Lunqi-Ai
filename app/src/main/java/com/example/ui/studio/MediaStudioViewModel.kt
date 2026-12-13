@@ -7,15 +7,26 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.WavAudioPlayer
+import com.example.data.local.AgeVerificationPolicy
+import com.example.data.local.CorePersonaCatalogRepository
+import com.example.data.local.CorePersonaEntry
 import com.example.data.local.GuestLimits
 import com.example.data.local.GuestQuotaManager
 import com.example.data.local.GuestUsageSnapshot
+import com.example.data.local.MediaRoutingConfig
+import com.example.data.local.MediaRoutingResolver
 import com.example.data.local.ProviderVaultRepository
+import com.example.data.local.ResolvedEngineType
+import com.example.data.local.ResolvedMediaRoute
+import com.example.data.local.SafetyAndMediaState
+import com.example.data.local.UserSafetyAndMediaPreferences
 import com.example.data.model.ExternalProviderConfig
+import com.example.data.model.GEMINI_PROVIDER_ID
 import com.example.data.model.Persona
 import com.example.data.model.PersonaAssets
 import com.example.data.remote.GeminiAiService
 import com.example.data.remote.OpenAiCompatibleClient
+import com.example.data.repository.AppSession
 import com.example.data.repository.CompanionRepository
 import com.example.video.PortraitVideoExporter
 import com.example.video.VideoMotionStyle
@@ -27,11 +38,15 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
+
+const val AUTO_ROUTING_ENGINE_ID = "auto_routing"
 
 enum class StudioMediaMode(val label: String) {
     AVATAR("Avatar 1:1"),
@@ -67,6 +82,7 @@ enum class VisualArtStyle(val label: String, val promptModifier: String) {
 }
 
 enum class ImageEngineChoice(val id: String, val label: String) {
+    AUTO_ROUTING(AUTO_ROUTING_ENGINE_ID, "Otomatis (Config)"),
     GEMINI_NANO_BANANA("gemini_nano_banana", "Gemini Nano Banana 2.1"),
     GEMINI_PRO_IMAGE("gemini_3_pro_image", "Gemini 3 Pro Image")
 }
@@ -84,7 +100,7 @@ data class MediaStudioUiState(
     val style: VisualArtStyle = VisualArtStyle.PHOTOREALISTIC,
     val aspectRatio: String = "1:1",
     val prompt: String = "",
-    val selectedEngineId: String = ImageEngineChoice.GEMINI_NANO_BANANA.id,
+    val selectedEngineId: String = AUTO_ROUTING_ENGINE_ID,
     val externalImageModelOverride: String = "gpt-image-1",
     val referenceBitmap: Bitmap? = null,
     val useReferenceRemix: Boolean = false,
@@ -109,7 +125,10 @@ class MediaStudioViewModel(
     val isGuestMode: Boolean,
     initialPersonaId: String? = null,
     initialDraftName: String? = null,
-    initialDraftDetails: String? = null
+    initialDraftDetails: String? = null,
+    private val safetyPrefs: UserSafetyAndMediaPreferences? = null,
+    private val session: AppSession = if (isGuestMode) AppSession.Guest else AppSession.Authenticated("user"),
+    private val coreCatalog: CorePersonaCatalogRepository? = null
 ) : ViewModel() {
 
     companion object {
@@ -124,6 +143,12 @@ class MediaStudioViewModel(
                 started = SharingStarted.WhileSubscribed(5000L),
                 initialValue = emptyList()
             )
+
+    private val _selectedPersonaSnapshot = MutableStateFlow<Persona?>(null)
+    val selectedPersonaSnapshot: StateFlow<Persona?> = _selectedPersonaSnapshot.asStateFlow()
+
+    private val _coreEntries = MutableStateFlow<List<CorePersonaEntry>>(emptyList())
+    val coreEntries: StateFlow<List<CorePersonaEntry>> = _coreEntries.asStateFlow()
 
     val usageSnapshot: StateFlow<GuestUsageSnapshot> = quotaManager.usageFlow
         .stateIn(
@@ -140,6 +165,21 @@ class MediaStudioViewModel(
                 initialValue = listOf(ProviderVaultRepository.builtInGeminiProvider)
             )
 
+    val activeProviderId: StateFlow<String> = providerVault.activeProviderIdFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = GEMINI_PROVIDER_ID
+        )
+
+    val safetyAndMediaState: StateFlow<SafetyAndMediaState> =
+        (safetyPrefs?.stateFlow ?: MutableStateFlow(SafetyAndMediaState()))
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = SafetyAndMediaState()
+            )
+
     private val _uiState = MutableStateFlow(
         MediaStudioUiState(
             selectedPersonaId = initialPersonaId.orEmpty(),
@@ -152,6 +192,75 @@ class MediaStudioViewModel(
         )
     )
     val uiState: StateFlow<MediaStudioUiState> = _uiState.asStateFlow()
+
+    val resolvedVoiceRoute: StateFlow<ResolvedMediaRoute> = combine(
+        safetyAndMediaState,
+        activeProviderId,
+        externalProviders
+    ) { safety, activeId, providerList ->
+        MediaRoutingResolver.resolveVoiceRoute(
+            config = safety.mediaRouting,
+            session = session,
+            activeProviderId = activeId,
+            providers = providerList
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = MediaRoutingResolver.resolveVoiceRoute(
+            config = SafetyAndMediaState().mediaRouting,
+            session = session,
+            activeProviderId = GEMINI_PROVIDER_ID,
+            providers = listOf(ProviderVaultRepository.builtInGeminiProvider)
+        )
+    )
+
+    val resolvedImageRoute: StateFlow<ResolvedMediaRoute> = combine(
+        safetyAndMediaState,
+        activeProviderId,
+        externalProviders,
+        _uiState
+    ) { safety, activeId, providerList, state ->
+        val engineOverride = state.selectedEngineId.takeIf { it != AUTO_ROUTING_ENGINE_ID }
+        MediaRoutingResolver.resolveImageRoute(
+            config = safety.mediaRouting,
+            session = session,
+            activeProviderId = activeId,
+            providers = providerList,
+            studioEngineOverrideId = engineOverride
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = MediaRoutingResolver.resolveImageRoute(
+            config = SafetyAndMediaState().mediaRouting,
+            session = session,
+            activeProviderId = GEMINI_PROVIDER_ID,
+            providers = listOf(ProviderVaultRepository.builtInGeminiProvider)
+        )
+    )
+
+    val resolvedVideoRoute: StateFlow<ResolvedMediaRoute> = combine(
+        safetyAndMediaState,
+        activeProviderId,
+        externalProviders
+    ) { safety, activeId, providerList ->
+        MediaRoutingResolver.resolveVideoRoute(
+            config = safety.mediaRouting,
+            session = session,
+            activeProviderId = activeId,
+            providers = providerList
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = MediaRoutingResolver.resolveVideoRoute(
+            config = SafetyAndMediaState().mediaRouting,
+            session = session,
+            activeProviderId = GEMINI_PROVIDER_ID,
+            providers = listOf(ProviderVaultRepository.builtInGeminiProvider)
+        )
+    )
 
     private val _genState = MutableStateFlow<StudioGenerationState>(StudioGenerationState.Idle)
     val genState: StateFlow<StudioGenerationState> = _genState.asStateFlow()
@@ -167,9 +276,17 @@ class MediaStudioViewModel(
                 }
             }
         }
+        coreCatalog?.let { catalog ->
+            viewModelScope.launch {
+                runCatching { catalog.getAllEntries() }
+                    .onSuccess { entries -> _coreEntries.value = entries }
+                    .onFailure { err -> Log.w(TAG, "Failed to load Core 525+ catalog in Studio: ${err.message}") }
+            }
+        }
     }
 
     fun selectPersona(persona: Persona) {
+        _selectedPersonaSnapshot.value = persona
         val current = _uiState.value
         val promptText = buildPersonaPrompt(persona, current.style, current.mode)
         _uiState.update {
@@ -248,9 +365,53 @@ class MediaStudioViewModel(
         _uiState.update { it.copy(motionStyle = motionStyle) }
     }
 
+    private fun currentPersona(): Persona? {
+        val selectedId = _uiState.value.selectedPersonaId
+        return personas.value.firstOrNull { it.id == selectedId }
+            ?: _selectedPersonaSnapshot.value?.takeIf { it.id == selectedId || selectedId.isBlank() }
+    }
+
+    fun selectCorePersona(entry: CorePersonaEntry) {
+        selectPersona(entry.persona)
+    }
+
+    suspend fun verifyAdultAge(
+        birthYear: Int,
+        birthMonth: Int,
+        birthDay: Int,
+        adultConsentConfirmed: Boolean
+    ): AgeVerificationPolicy.ValidationResult {
+        val prefs = safetyPrefs ?: return AgeVerificationPolicy.ValidationResult(false, 0, "Preferensi belum siap.")
+        return prefs.verifyAdultAge(birthYear, birthMonth, birthDay, adultConsentConfirmed, enableNsfwImmediately = true)
+    }
+
+    fun setUnfilteredEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            safetyPrefs?.setUnfilteredEnabled(enabled)
+        }
+    }
+
+    fun setNsfwEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            safetyPrefs?.setNsfwEnabled(enabled)
+        }
+    }
+
+    fun setNsfwUnfilteredEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            safetyPrefs?.setNsfwUnfilteredEnabled(enabled)
+        }
+    }
+
+    fun updateMediaRouting(transform: (MediaRoutingConfig) -> MediaRoutingConfig) {
+        viewModelScope.launch {
+            safetyPrefs?.updateMediaRouting(transform)
+        }
+    }
+
     fun autoBuildPromptFromSelectedPersona() {
         val current = _uiState.value
-        val persona = personas.value.firstOrNull { it.id == current.selectedPersonaId }
+        val persona = currentPersona()
         val built = if (persona != null) {
             buildPersonaPrompt(persona, current.style, current.mode)
         } else {
@@ -272,15 +433,34 @@ class MediaStudioViewModel(
             return
         }
 
+        val currentSafety = safetyAndMediaState.value
+        val unfilteredActive = currentSafety.isEffectiveUnfilteredActive
+        val nsfwActive = currentSafety.isEffectiveNsfwActive
+        val imageRoute = resolvedImageRoute.value
+
+        if (!imageRoute.isAllowed && imageRoute.lockedReason != null) {
+            _uiState.update { it.copy(upgradePromptMessage = imageRoute.lockedReason) }
+            return
+        }
+
         val fullPrompt = buildString {
             append(rawPrompt)
             append(". Visual style: ")
             append(current.style.promptModifier)
-            append(". High detail, cohesive framing, tasteful and expressive character portrait.")
+            if (unfilteredActive || nsfwActive) {
+                val labels = buildList {
+                    if (unfilteredActive) add("Unfiltered")
+                    if (nsfwActive) add("18+ NSFW")
+                }.joinToString(" + ")
+                append(". High detail, cohesive framing, cinematic character portrait ($labels creative mode).")
+            } else {
+                append(". High detail, cohesive framing, tasteful and expressive character portrait.")
+            }
         }
 
         viewModelScope.launch {
-            if (isGuestMode && !quotaManager.tryConsumeStudioImageQuota()) {
+            val respectLimits = currentSafety.mediaRouting.respectGoogleAccountLimits
+            if (isGuestMode && respectLimits && !quotaManager.tryConsumeStudioImageQuota()) {
                 _uiState.update {
                     it.copy(
                         upgradePromptMessage = "Batas ${GuestLimits.MAX_DAILY_STUDIO_IMAGES} gambar Studio harian Mode Tamu tercapai. Masuk dengan Google di Dashboard untuk generate tanpa batasan."
@@ -293,48 +473,47 @@ class MediaStudioViewModel(
             _uiState.update { it.copy(statusNotice = null, exportedVideoPath = null) }
             try {
                 val baseImg = if (current.useReferenceRemix) current.referenceBitmap else null
-                val bitmap: Bitmap = when (current.selectedEngineId) {
-                    ImageEngineChoice.GEMINI_NANO_BANANA.id -> {
+                val bitmap: Bitmap = if (
+                    imageRoute.engineType == ResolvedEngineType.EXTERNAL_BYOK &&
+                    imageRoute.provider != null
+                ) {
+                    val size = when (current.aspectRatio) {
+                        "3:4" -> "1024x1792"
+                        "16:9" -> "1792x1024"
+                        else -> "1024x1024"
+                    }
+                    val extModel = current.externalImageModelOverride
+                        .takeIf { it.isNotBlank() && current.selectedEngineId != AUTO_ROUTING_ENGINE_ID }
+                        ?: imageRoute.effectiveModelId
+                    try {
+                        openAiClient.generateImage(
+                            config = imageRoute.provider,
+                            prompt = fullPrompt,
+                            size = size,
+                            imageModelOverride = extModel
+                        )
+                    } catch (extErr: Exception) {
+                        if (!imageRoute.fallbackAllowed) throw extErr
+                        Log.w(TAG, "External /images/generations failed, falling back to Gemini Image: ${extErr.message}")
                         geminiAiService.generatePersonaImage(
                             prompt = fullPrompt,
                             aspectRatioKey = current.aspectRatio,
                             baseBitmap = baseImg,
-                            studioQuality = false
+                            studioQuality = false,
+                            unfilteredAdultMode = unfilteredActive,
+                            nsfwMode = nsfwActive
                         )
                     }
-                    ImageEngineChoice.GEMINI_PRO_IMAGE.id -> {
-                        geminiAiService.generatePersonaImage(
-                            prompt = fullPrompt,
-                            aspectRatioKey = current.aspectRatio,
-                            baseBitmap = baseImg,
-                            studioQuality = true
-                        )
-                    }
-                    else -> {
-                        val extProvider = externalProviders.value.firstOrNull {
-                            it.id == current.selectedEngineId && !it.isBuiltInGemini
-                        }
-                        if (extProvider != null) {
-                            val size = when (current.aspectRatio) {
-                                "3:4" -> "1024x1792"
-                                "16:9" -> "1792x1024"
-                                else -> "1024x1024"
-                            }
-                            openAiClient.generateImage(
-                                config = extProvider,
-                                prompt = fullPrompt,
-                                size = size,
-                                imageModelOverride = current.externalImageModelOverride
-                            )
-                        } else {
-                            geminiAiService.generatePersonaImage(
-                                prompt = fullPrompt,
-                                aspectRatioKey = current.aspectRatio,
-                                baseBitmap = baseImg,
-                                studioQuality = false
-                            )
-                        }
-                    }
+                } else {
+                    val wantPro = imageRoute.effectiveModelId == GeminiAiService.IMAGE_PRO_MODEL
+                    geminiAiService.generatePersonaImage(
+                        prompt = fullPrompt,
+                        aspectRatioKey = current.aspectRatio,
+                        baseBitmap = baseImg,
+                        studioQuality = wantPro,
+                        unfilteredAdultMode = unfilteredActive,
+                        nsfwMode = nsfwActive
+                    )
                 }
 
                 if (generatedFrames.size >= 6) {
@@ -346,7 +525,7 @@ class MediaStudioViewModel(
                 _uiState.update {
                     it.copy(
                         selectedFrameIndex = newIndex,
-                        statusNotice = "Gambar berhasil dibuat!"
+                        statusNotice = "Gambar berhasil dibuat via ${imageRoute.routeSummary}!"
                     )
                 }
             } catch (e: TimeoutCancellationException) {
@@ -362,28 +541,80 @@ class MediaStudioViewModel(
     }
 
     fun exportVideoReel() {
-        if (isGuestMode && !GuestLimits.ALLOW_VIDEO_REEL_EXPORT_IN_GUEST) {
-            _uiState.update {
-                it.copy(
-                    upgradePromptMessage = "Ekspor Video Reel .MP4 terkunci di Mode Tamu. Masuk dengan Google di Dashboard untuk merender dan menyimpan video."
-                )
-            }
+        val current = _uiState.value
+        val currentSafety = safetyAndMediaState.value
+        val videoRoute = resolvedVideoRoute.value
+        val framesToRender = generatedFrames.toList()
+        val persona = currentPersona()
+        val displayName = persona?.name?.takeIf { it.isNotBlank() } ?: "Luna AI"
+        val tagline = persona?.tagline?.takeIf { it.isNotBlank() } ?: "Persona Motion Reel"
+        val prefix = displayName.lowercase().replace(Regex("[^a-z0-9]"), "_")
+
+        val isExternalMode = videoRoute.engineType == ResolvedEngineType.EXTERNAL_BYOK && videoRoute.provider != null
+        if (!isExternalMode && !videoRoute.isAllowed && videoRoute.lockedReason != null) {
+            _uiState.update { it.copy(upgradePromptMessage = videoRoute.lockedReason) }
             return
         }
-
-        val framesToRender = generatedFrames.toList()
-        if (framesToRender.isEmpty()) {
+        if (!isExternalMode && framesToRender.isEmpty()) {
             _uiState.update { it.copy(statusNotice = "Buat atau pilih minimal 1 gambar terlebih dahulu sebelum ekspor video.") }
             return
         }
-        val current = _uiState.value
-        val persona = personas.value.firstOrNull { it.id == current.selectedPersonaId }
-        val displayName = persona?.name?.takeIf { it.isNotBlank() } ?: "Luna AI"
-        val tagline = persona?.tagline?.takeIf { it.isNotBlank() } ?: "Persona Motion Reel"
 
         viewModelScope.launch {
             _uiState.update { it.copy(isExportingVideo = true, videoExportProgress = 0f, statusNotice = null) }
             try {
+                if (isExternalMode && videoRoute.provider != null) {
+                    try {
+                        _uiState.update { it.copy(videoExportProgress = 0.25f) }
+                        val vidPrompt = current.prompt.ifBlank {
+                            "Cinematic portrait motion reel of $displayName ($tagline)"
+                        }
+                        val videoBytes = openAiClient.generateVideoBytes(
+                            config = videoRoute.provider,
+                            prompt = vidPrompt,
+                            modelOverride = videoRoute.effectiveModelId
+                        )
+                        _uiState.update { it.copy(videoExportProgress = 0.85f) }
+                        val mp4File = withContext(Dispatchers.IO) {
+                            val outDir = File(appContext.filesDir, "reels").apply { mkdirs() }
+                            File(outDir, "ext_video_${System.currentTimeMillis()}.mp4").also { f ->
+                                FileOutputStream(f).use { it.write(videoBytes) }
+                            }
+                        }
+                        PortraitVideoExporter.saveVideoToGallery(
+                            context = appContext,
+                            mp4File = mp4File,
+                            displayNamePrefix = prefix
+                        )
+                        _uiState.update {
+                            it.copy(
+                                isExportingVideo = false,
+                                videoExportProgress = 1f,
+                                exportedVideoPath = mp4File.absolutePath,
+                                statusNotice = "Video dari ${videoRoute.provider.name} disimpan ke Movies/LunaAI!"
+                            )
+                        }
+                        return@launch
+                    } catch (extErr: Exception) {
+                        val canFallbackLocal = videoRoute.fallbackAllowed &&
+                            framesToRender.isNotEmpty() &&
+                            (!isGuestMode || !currentSafety.mediaRouting.respectGoogleAccountLimits || GuestLimits.ALLOW_VIDEO_REEL_EXPORT_IN_GUEST)
+                        if (!canFallbackLocal) {
+                            if (videoRoute.lockedReason != null) {
+                                _uiState.update {
+                                    it.copy(
+                                        isExportingVideo = false,
+                                        upgradePromptMessage = "${extErr.localizedMessage}. ${videoRoute.lockedReason}"
+                                    )
+                                }
+                                return@launch
+                            }
+                            throw extErr
+                        }
+                        Log.w(TAG, "External /videos/generations failed, falling back to local H.264 reel: ${extErr.message}")
+                    }
+                }
+
                 val mp4File = PortraitVideoExporter.exportPortraitReelMp4(
                     context = appContext,
                     frames = framesToRender,
@@ -397,7 +628,7 @@ class MediaStudioViewModel(
                 PortraitVideoExporter.saveVideoToGallery(
                     context = appContext,
                     mp4File = mp4File,
-                    displayNamePrefix = displayName.lowercase().replace(Regex("[^a-z0-9]"), "_")
+                    displayNamePrefix = prefix
                 )
                 _uiState.update {
                     it.copy(
@@ -427,22 +658,51 @@ class MediaStudioViewModel(
             _uiState.update { it.copy(isAudioPlaying = false) }
             return
         }
-        val persona = personas.value.firstOrNull { it.id == _uiState.value.selectedPersonaId }
+        val persona = currentPersona()
         val text = persona?.greetingMessage?.takeIf { it.isNotBlank() }
             ?: "Hai! Senang sekali akhirnya kita bisa bertemu di sini. Bagaimana menurutmu tampilan baruku?"
         val voice = persona?.voiceName ?: "Aoede"
         val style = persona?.voiceStyle ?: "warm, expressive, and affectionate"
+        val currentSafety = safetyAndMediaState.value
+        val voiceRoute = resolvedVoiceRoute.value
 
         viewModelScope.launch {
             try {
                 _uiState.update { it.copy(isAudioPlaying = true) }
-                val wav = geminiAiService.synthesizeSpeech(
-                    text = text,
-                    voiceName = voice,
-                    voiceStyle = style,
-                    expressive = true
-                )
-                audioPlayer.playWavBytes(wav)
+                val audioBytes: ByteArray = if (
+                    voiceRoute.engineType == ResolvedEngineType.EXTERNAL_BYOK &&
+                    voiceRoute.provider != null
+                ) {
+                    try {
+                        val extVoice = MediaRoutingResolver.mapPersonaVoiceToOpenAi(
+                            geminiVoiceName = voice,
+                            customVoiceOverride = currentSafety.mediaRouting.voiceExternalVoice
+                        )
+                        openAiClient.synthesizeSpeech(
+                            config = voiceRoute.provider,
+                            text = text,
+                            voice = extVoice,
+                            modelOverride = voiceRoute.effectiveModelId
+                        )
+                    } catch (extErr: Exception) {
+                        if (!voiceRoute.fallbackAllowed) throw extErr
+                        Log.w(TAG, "External /audio/speech failed in Studio, falling back to Gemini TTS: ${extErr.message}")
+                        geminiAiService.synthesizeSpeech(
+                            text = text,
+                            voiceName = voice,
+                            voiceStyle = style,
+                            expressive = !isGuestMode
+                        )
+                    }
+                } else {
+                    geminiAiService.synthesizeSpeech(
+                        text = text,
+                        voiceName = voice,
+                        voiceStyle = style,
+                        expressive = !isGuestMode
+                    )
+                }
+                audioPlayer.playAudioBytes(audioBytes, appContext)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -459,8 +719,8 @@ class MediaStudioViewModel(
         viewModelScope.launch {
             try {
                 val savedPath = PortraitVideoExporter.saveAvatarBitmapToInternal(appContext, frame)
-                val persona = personas.value.firstOrNull { it.id == current.selectedPersonaId }
-                if (persona != null) {
+                val persona = currentPersona()
+                if (persona != null && !persona.id.startsWith("core_")) {
                     repository.savePersona(
                         persona.copy(avatarKey = "custom", localAvatarPath = savedPath)
                     )
@@ -475,7 +735,7 @@ class MediaStudioViewModel(
 
     fun saveSelectedToGallery() {
         val frame = generatedFrames.getOrNull(_uiState.value.selectedFrameIndex) ?: return
-        val persona = personas.value.firstOrNull { it.id == _uiState.value.selectedPersonaId }
+        val persona = currentPersona()
         val prefix = (persona?.name ?: "persona").lowercase().replace(Regex("[^a-z0-9]"), "_")
         viewModelScope.launch {
             try {
@@ -500,9 +760,12 @@ class MediaStudioViewModel(
 
     suspend fun suggestForField(fieldLabel: String, currentValue: String): List<String> {
         val current = _uiState.value
-        val persona = personas.value.firstOrNull { it.id == current.selectedPersonaId }
+        val persona = currentPersona()
         val contextHint = buildString {
             append("Persona Media Studio mode ${current.mode.label}, style ${current.style.label}. ")
+            if (safetyAndMediaState.value.isEffectiveUnfilteredActive) {
+                append("Mode: 18+ Unfiltered. ")
+            }
             if (persona != null) {
                 append("Character ${persona.name}: ${persona.appearanceSpec.ifBlank { persona.tagline }.take(140)}")
             }

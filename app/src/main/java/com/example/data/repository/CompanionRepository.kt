@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.data.local.CorePersonaCatalogRepository
 import com.example.data.local.GUEST_USER_ID
 import com.example.data.local.LocalMessageEntity
 import com.example.data.local.LocalPersonaEntity
@@ -36,7 +37,8 @@ sealed interface AppSession {
 class CompanionRepository(
     private val localDb: LunaRoomDatabase,
     private val firestoreRepository: FirestoreRepository,
-    private val session: AppSession
+    private val session: AppSession,
+    private val coreCatalog: CorePersonaCatalogRepository? = null
 ) {
 
     fun observePersonas(): Flow<List<Persona>> = when (session) {
@@ -80,16 +82,28 @@ class CompanionRepository(
         is AppSession.Authenticated -> firestoreRepository.seedStarterPersonasIfEmpty(session.uid)
     }
 
-    suspend fun getPersona(personaId: String): Result<Persona?> = when (session) {
-        is AppSession.Guest -> try {
-            Result.success(localDb.personaDao().getById(personaId)?.toPersona())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+    suspend fun getPersona(personaId: String): Result<Persona?> {
+        val dbResult = when (session) {
+            is AppSession.Guest -> try {
+                Result.success(localDb.personaDao().getById(personaId)?.toPersona())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
 
-        is AppSession.Authenticated -> firestoreRepository.getPersona(session.uid, personaId)
+            is AppSession.Authenticated -> firestoreRepository.getPersona(session.uid, personaId)
+        }
+        val existing = dbResult.getOrNull()
+        if (existing != null) return Result.success(existing)
+
+        if (personaId.startsWith("core_") && coreCatalog != null) {
+            val catalogMatch = coreCatalog.findById(personaId)?.persona
+            if (catalogMatch != null) {
+                return Result.success(catalogMatch.copy(userId = session.effectiveUserId))
+            }
+        }
+        return dbResult
     }
 
     suspend fun savePersona(persona: Persona): Result<String> = when (session) {

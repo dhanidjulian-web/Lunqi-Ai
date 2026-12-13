@@ -1,23 +1,33 @@
 package com.example.ui.creator
 
+import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.WavAudioPlayer
+import com.example.data.local.CorePersonaCatalogRepository
+import com.example.data.local.CorePersonaEntry
 import com.example.data.local.GuestLimits
+import com.example.data.local.MediaRoutingResolver
 import com.example.data.local.ProviderVaultRepository
+import com.example.data.local.ResolvedEngineType
+import com.example.data.local.ResolvedMediaRoute
+import com.example.data.local.SafetyAndMediaState
+import com.example.data.local.UserSafetyAndMediaPreferences
 import com.example.data.model.ExternalProviderConfig
 import com.example.data.model.GEMINI_PROVIDER_ID
 import com.example.data.model.Persona
 import com.example.data.model.PersonaCategory
 import com.example.data.remote.GeminiAiService
 import com.example.data.remote.OpenAiCompatibleClient
+import com.example.data.repository.AppSession
 import com.example.data.repository.CompanionRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -80,7 +90,11 @@ class CharacterCreatorViewModel(
     private val audioPlayer: WavAudioPlayer,
     private val currentUserId: String,
     val isGuestMode: Boolean,
-    private val personaIdToEdit: String?
+    private val personaIdToEdit: String?,
+    private val coreCatalog: CorePersonaCatalogRepository? = null,
+    private val safetyPrefs: UserSafetyAndMediaPreferences? = null,
+    private val appContext: Context? = null,
+    private val session: AppSession = if (isGuestMode) AppSession.Guest else AppSession.Authenticated(currentUserId)
 ) : ViewModel() {
 
     companion object {
@@ -104,6 +118,41 @@ class CharacterCreatorViewModel(
             initialValue = listOf(ProviderVaultRepository.builtInGeminiProvider)
         )
 
+    val safetyAndMediaState: StateFlow<SafetyAndMediaState> =
+        (safetyPrefs?.stateFlow ?: MutableStateFlow(SafetyAndMediaState()))
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = SafetyAndMediaState()
+            )
+
+    val resolvedVoiceRoute: StateFlow<ResolvedMediaRoute> = combine(
+        safetyAndMediaState,
+        _form,
+        providerVault.activeProviderIdFlow,
+        providers
+    ) { safety, formState, globalActiveId, providerList ->
+        val effectiveActiveId = formState.preferredProviderId.takeIf { it.isNotBlank() } ?: globalActiveId
+        MediaRoutingResolver.resolveVoiceRoute(
+            config = safety.mediaRouting,
+            session = session,
+            activeProviderId = effectiveActiveId,
+            providers = providerList
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = MediaRoutingResolver.resolveVoiceRoute(
+            config = SafetyAndMediaState().mediaRouting,
+            session = session,
+            activeProviderId = GEMINI_PROVIDER_ID,
+            providers = listOf(ProviderVaultRepository.builtInGeminiProvider)
+        )
+    )
+
+    private val _coreEntries = MutableStateFlow<List<CorePersonaEntry>>(emptyList())
+    val coreEntries: StateFlow<List<CorePersonaEntry>> = _coreEntries.asStateFlow()
+
     private val _previewReply = MutableStateFlow<String?>(null)
     val previewReply: StateFlow<String?> = _previewReply.asStateFlow()
 
@@ -118,6 +167,13 @@ class CharacterCreatorViewModel(
     init {
         if (!personaIdToEdit.isNullOrBlank()) {
             loadPersona(personaIdToEdit)
+        }
+        coreCatalog?.let { catalog ->
+            viewModelScope.launch {
+                runCatching { catalog.getAllEntries() }
+                    .onSuccess { entries -> _coreEntries.value = entries }
+                    .onFailure { err -> Log.w(TAG, "Failed to load Core 525+ templates: ${err.message}") }
+            }
         }
     }
 
@@ -164,6 +220,33 @@ class CharacterCreatorViewModel(
 
     fun updateField(transform: (CreatorFormState) -> CreatorFormState) {
         _form.update { transform(it).copy(errorMessage = null, guestLimitReached = false) }
+    }
+
+    fun applyCorePersonaTemplate(entry: CorePersonaEntry) {
+        val p = entry.persona
+        _form.update { current ->
+            current.copy(
+                name = p.name,
+                tagline = p.tagline,
+                category = p.categoryEnum(),
+                avatarKey = p.avatarKey,
+                localAvatarPath = null,
+                personality = p.personality,
+                background = p.background,
+                roleplayScenario = p.roleplayScenario,
+                systemPrompt = p.systemPrompt,
+                greetingMessage = p.greetingMessage,
+                voiceName = p.voiceName,
+                voiceStyle = p.voiceStyle,
+                appearanceSpec = p.appearanceSpec,
+                speechQuirks = p.speechQuirks,
+                interestsAndHobbies = p.interestsAndHobbies,
+                boundariesAndRules = p.boundariesAndRules,
+                sampleDialogues = p.sampleDialogues,
+                errorMessage = null,
+                guestLimitReached = false
+            )
+        }
     }
 
     fun toggleTrait(trait: String) {
@@ -283,6 +366,13 @@ class CharacterCreatorViewModel(
 
         val provider = providers.value.firstOrNull { it.id == draftPersona.preferredProviderId }
             ?: ProviderVaultRepository.builtInGeminiProvider
+        val safety = safetyAndMediaState.value
+        val unfilteredActive = safety.isEffectiveUnfilteredActive
+        val nsfwActive = safety.isEffectiveNsfwActive
+        val compiledPrompt = draftPersona.buildEffectiveSystemPrompt(
+            unfilteredAdultMode = unfilteredActive,
+            nsfwMode = nsfwActive
+        )
 
         viewModelScope.launch {
             _isPreviewTesting.value = true
@@ -291,16 +381,18 @@ class CharacterCreatorViewModel(
             try {
                 val flow = if (provider.isBuiltInGemini) {
                     geminiAiService.streamChatReply(
-                        systemPrompt = draftPersona.buildEffectiveSystemPrompt(),
+                        systemPrompt = compiledPrompt,
                         history = emptyList(),
                         userMessage = cleanPrompt,
                         imageBitmap = null,
-                        temperature = provider.temperature
+                        temperature = provider.temperature,
+                        unfilteredAdultMode = unfilteredActive,
+                        nsfwMode = nsfwActive
                     )
                 } else {
                     openAiClient.streamChatCompletion(
                         config = provider,
-                        systemPrompt = draftPersona.buildEffectiveSystemPrompt(),
+                        systemPrompt = compiledPrompt,
                         history = emptyList(),
                         userMessage = cleanPrompt,
                         imageBitmap = null
@@ -329,16 +421,45 @@ class CharacterCreatorViewModel(
             audioPlayer.stop()
             return
         }
+        val currentSafety = safetyAndMediaState.value
+        val route = resolvedVoiceRoute.value
         viewModelScope.launch {
             _previewError.value = null
             try {
-                val wav = geminiAiService.synthesizeSpeech(
-                    text = sampleText,
-                    voiceName = f.voiceName,
-                    voiceStyle = f.voiceStyle,
-                    expressive = true
-                )
-                audioPlayer.playWavBytes(wav)
+                val audioBytes: ByteArray = if (
+                    route.engineType == ResolvedEngineType.EXTERNAL_BYOK &&
+                    route.provider != null
+                ) {
+                    try {
+                        val extVoice = MediaRoutingResolver.mapPersonaVoiceToOpenAi(
+                            geminiVoiceName = f.voiceName,
+                            customVoiceOverride = currentSafety.mediaRouting.voiceExternalVoice
+                        )
+                        openAiClient.synthesizeSpeech(
+                            config = route.provider,
+                            text = sampleText,
+                            voice = extVoice,
+                            modelOverride = route.effectiveModelId
+                        )
+                    } catch (extErr: Exception) {
+                        if (!route.fallbackAllowed) throw extErr
+                        Log.w(TAG, "External voice preview failed, falling back to Gemini TTS: ${extErr.message}")
+                        geminiAiService.synthesizeSpeech(
+                            text = sampleText,
+                            voiceName = f.voiceName,
+                            voiceStyle = f.voiceStyle,
+                            expressive = !isGuestMode
+                        )
+                    }
+                } else {
+                    geminiAiService.synthesizeSpeech(
+                        text = sampleText,
+                        voiceName = f.voiceName,
+                        voiceStyle = f.voiceStyle,
+                        expressive = !isGuestMode
+                    )
+                }
+                audioPlayer.playAudioBytes(audioBytes, appContext)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

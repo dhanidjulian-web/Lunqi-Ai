@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Preview
 import androidx.compose.material.icons.filled.Save
@@ -73,6 +74,7 @@ import coil.request.ImageRequest
 import com.example.data.local.GuestLimits
 import com.example.data.model.PersonaAssets
 import com.example.data.model.PersonaCategory
+import com.example.ui.components.CorePersonaPickerSheetContent
 import com.example.ui.components.PersonaAvatar
 import com.example.ui.components.SuggestableOutlinedTextField
 import kotlinx.coroutines.Dispatchers
@@ -99,6 +101,9 @@ fun CharacterCreatorScreen(
     val form by viewModel.form.collectAsStateWithLifecycle()
     val customPersonaCount by viewModel.customPersonaCount.collectAsStateWithLifecycle()
     val providers by viewModel.providers.collectAsStateWithLifecycle()
+    val coreEntries by viewModel.coreEntries.collectAsStateWithLifecycle()
+    val safetyState by viewModel.safetyAndMediaState.collectAsStateWithLifecycle()
+    val resolvedVoiceRoute by viewModel.resolvedVoiceRoute.collectAsStateWithLifecycle()
     val previewReply by viewModel.previewReply.collectAsStateWithLifecycle()
     val isPreviewTesting by viewModel.isPreviewTesting.collectAsStateWithLifecycle()
     val previewError by viewModel.previewError.collectAsStateWithLifecycle()
@@ -106,6 +111,7 @@ fun CharacterCreatorScreen(
 
     val scope = rememberCoroutineScope()
     var showPreviewSheet by remember { mutableStateOf(false) }
+    var showCoreTemplateSheet by remember { mutableStateOf(false) }
     var previewInput by remember { mutableStateOf("Halo! Bagaimana suasana hatimu malam ini?") }
 
     val avatarPickerLauncher = rememberLauncherForActivityResult(
@@ -131,13 +137,14 @@ fun CharacterCreatorScreen(
                     containerColor = MaterialTheme.colorScheme.surface
                 ),
                 navigationIcon = {
-                    if (onBack != null) {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back"
-                            )
-                        }
+                    IconButton(
+                        onClick = { onBack?.invoke() },
+                        modifier = Modifier.testTag("creator_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back"
+                        )
                     }
                 },
                 title = {
@@ -260,6 +267,20 @@ fun CharacterCreatorScreen(
                             Text("Generate")
                         }
                     }
+                }
+            }
+
+            if (coreEntries.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { showCoreTemplateSheet = true },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_core_template_picker_button")
+                ) {
+                    Icon(Icons.Filled.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Impor Template dari 525+ Core Personas (${coreEntries.size})")
                 }
             }
 
@@ -639,9 +660,14 @@ fun CharacterCreatorScreen(
 
             // Voice & Provider Preferences
             Text(
-                text = "Suara Gemini TTS & Provider Default",
+                text = "Suara TTS & Provider Default",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                text = "Voice route aktif: ${resolvedVoiceRoute.routeSummary}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -796,6 +822,25 @@ fun CharacterCreatorScreen(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    IconButton(
+                        onClick = { showPreviewSheet = false },
+                        modifier = Modifier.testTag("creator_preview_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back"
+                        )
+                    }
+                    Text(
+                        text = "Pratinjau & Uji Karakter",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     PersonaAvatar(
@@ -850,7 +895,10 @@ fun CharacterCreatorScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = form.toPersona("preview").buildEffectiveSystemPrompt(),
+                            text = form.toPersona("preview").buildEffectiveSystemPrompt(
+                                unfilteredAdultMode = safetyState.isEffectiveUnfilteredActive,
+                                nsfwMode = safetyState.isEffectiveNsfwActive
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -947,6 +995,25 @@ fun CharacterCreatorScreen(
                     Text("Simpan & Mulai Obrolan")
                 }
             }
+        }
+    }
+
+    if (showCoreTemplateSheet) {
+        val coreSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showCoreTemplateSheet = false },
+            sheetState = coreSheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            CorePersonaPickerSheetContent(
+                title = "Pilih Template 525+ Core Persona",
+                entries = coreEntries,
+                onBack = { showCoreTemplateSheet = false },
+                onSelectEntry = { chosen ->
+                    viewModel.applyCorePersonaTemplate(chosen)
+                    showCoreTemplateSheet = false
+                }
+            )
         }
     }
 }

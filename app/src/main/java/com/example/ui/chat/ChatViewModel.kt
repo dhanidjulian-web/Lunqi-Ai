@@ -1,20 +1,28 @@
 package com.example.ui.chat
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.WavAudioPlayer
+import com.example.data.local.AgeVerificationPolicy
 import com.example.data.local.GuestLimits
 import com.example.data.local.GuestQuotaManager
 import com.example.data.local.GuestUsageSnapshot
+import com.example.data.local.MediaRoutingResolver
 import com.example.data.local.ProviderVaultRepository
+import com.example.data.local.ResolvedEngineType
+import com.example.data.local.ResolvedMediaRoute
+import com.example.data.local.SafetyAndMediaState
+import com.example.data.local.UserSafetyAndMediaPreferences
 import com.example.data.model.ChatMessage
 import com.example.data.model.ExternalProviderConfig
 import com.example.data.model.GEMINI_PROVIDER_ID
 import com.example.data.model.Persona
 import com.example.data.remote.GeminiAiService
 import com.example.data.remote.OpenAiCompatibleClient
+import com.example.data.repository.AppSession
 import com.example.data.repository.CompanionRepository
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -24,6 +32,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -42,7 +51,10 @@ class ChatViewModel(
     private val openAiClient: OpenAiCompatibleClient,
     private val audioPlayer: WavAudioPlayer,
     val isGuestMode: Boolean,
-    private val personaId: String
+    private val personaId: String,
+    private val appContext: Context? = null,
+    private val session: AppSession = if (isGuestMode) AppSession.Guest else AppSession.Authenticated("user"),
+    private val safetyPrefs: UserSafetyAndMediaPreferences? = null
 ) : ViewModel() {
 
     companion object {
@@ -63,6 +75,14 @@ class ChatViewModel(
             initialValue = GuestUsageSnapshot()
         )
 
+    val safetyAndMediaState: StateFlow<SafetyAndMediaState> =
+        (safetyPrefs?.stateFlow ?: MutableStateFlow(SafetyAndMediaState()))
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+                initialValue = SafetyAndMediaState()
+            )
+
     private val _upgradePromptMessage = MutableStateFlow<String?>(null)
     val upgradePromptMessage: StateFlow<String?> = _upgradePromptMessage.asStateFlow()
 
@@ -74,7 +94,7 @@ class ChatViewModel(
         )
 
     private val _selectedProviderId = MutableStateFlow<String?>(null)
-    val selectedProviderId: StateFlow<String> = kotlinx.coroutines.flow.combine(
+    val selectedProviderId: StateFlow<String> = combine(
         _selectedProviderId,
         providerVault.activeProviderIdFlow,
         _persona
@@ -84,6 +104,28 @@ class ChatViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
         initialValue = GEMINI_PROVIDER_ID
+    )
+
+    val resolvedVoiceRoute: StateFlow<ResolvedMediaRoute> = combine(
+        safetyAndMediaState,
+        selectedProviderId,
+        providers
+    ) { safety, activeId, providerList ->
+        MediaRoutingResolver.resolveVoiceRoute(
+            config = safety.mediaRouting,
+            session = session,
+            activeProviderId = activeId,
+            providers = providerList
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        initialValue = MediaRoutingResolver.resolveVoiceRoute(
+            config = SafetyAndMediaState().mediaRouting,
+            session = session,
+            activeProviderId = GEMINI_PROVIDER_ID,
+            providers = listOf(ProviderVaultRepository.builtInGeminiProvider)
+        )
     )
 
     val messagesState: StateFlow<MessagesUiState> =
@@ -156,6 +198,34 @@ class ChatViewModel(
         }
     }
 
+    suspend fun verifyAdultAge(
+        birthYear: Int,
+        birthMonth: Int,
+        birthDay: Int,
+        adultConsentConfirmed: Boolean
+    ): AgeVerificationPolicy.ValidationResult {
+        val prefs = safetyPrefs ?: return AgeVerificationPolicy.ValidationResult(false, 0, "Preferensi belum siap.")
+        return prefs.verifyAdultAge(birthYear, birthMonth, birthDay, adultConsentConfirmed, enableNsfwImmediately = true)
+    }
+
+    fun setUnfilteredEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            safetyPrefs?.setUnfilteredEnabled(enabled)
+        }
+    }
+
+    fun setNsfwEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            safetyPrefs?.setNsfwEnabled(enabled)
+        }
+    }
+
+    fun setNsfwUnfilteredEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            safetyPrefs?.setNsfwUnfilteredEnabled(enabled)
+        }
+    }
+
     fun clearError() {
         _transientError.value = null
     }
@@ -197,16 +267,26 @@ class ChatViewModel(
 
         val effectivePromptText = cleanText.ifEmpty { "Tolong analisis dan komentari foto ini." }
         val activeProvider = resolveProvider()
-        val providerDisplayLabel = when {
-            activeProvider.isBuiltInGemini && imageBitmap != null -> "Gemini 4 Neon (Vision)"
-            activeProvider.isBuiltInGemini -> "Gemini 4 Hydrogen"
-            else -> "${activeProvider.name} · ${activeProvider.modelId}"
+        val safety = safetyAndMediaState.value
+        val unfilteredActive = safety.isEffectiveUnfilteredActive
+        val nsfwActive = safety.isEffectiveNsfwActive
+        val providerDisplayLabel = buildString {
+            append(
+                when {
+                    activeProvider.isBuiltInGemini && imageBitmap != null -> "Gemini 4 Neon (Vision)"
+                    activeProvider.isBuiltInGemini -> "Gemini 4 Hydrogen"
+                    else -> "${activeProvider.name} · ${activeProvider.modelId}"
+                }
+            )
+            if (unfilteredActive) append(" · Unfiltered")
+            if (nsfwActive) append(" · NSFW")
         }
 
         val currentHistory = (messagesState.value as? MessagesUiState.Success)?.messages.orEmpty()
 
         viewModelScope.launch {
-            if (isGuestMode && !quotaManager.tryConsumeMessageQuota()) {
+            val respectLimits = safety.mediaRouting.respectGoogleAccountLimits
+            if (isGuestMode && respectLimits && !quotaManager.tryConsumeMessageQuota()) {
                 _upgradePromptMessage.value =
                     "Batas ${GuestLimits.MAX_DAILY_MESSAGES} pesan harian Mode Tamu tercapai. Masuk dengan Google di Dashboard untuk obrolan tanpa batasan."
                 return@launch
@@ -217,7 +297,6 @@ class ChatViewModel(
             _streamingReply.value = ""
 
             try {
-                // 1. Persist user message
                 val saveUserRes = repository.addMessage(
                     personaId = personaId,
                     role = "user",
@@ -228,8 +307,10 @@ class ChatViewModel(
                 )
                 saveUserRes.onFailure { throw it }
 
-                // 2. Stream AI response from selected provider
-                val systemPrompt = activePersona.buildEffectiveSystemPrompt()
+                val systemPrompt = activePersona.buildEffectiveSystemPrompt(
+                    unfilteredAdultMode = unfilteredActive,
+                    nsfwMode = nsfwActive
+                )
                 var finalReply = ""
 
                 val replyFlow = if (activeProvider.isBuiltInGemini) {
@@ -238,7 +319,9 @@ class ChatViewModel(
                         history = currentHistory,
                         userMessage = effectivePromptText,
                         imageBitmap = imageBitmap,
-                        temperature = activeProvider.temperature
+                        temperature = activeProvider.temperature,
+                        unfilteredAdultMode = unfilteredActive,
+                        nsfwMode = nsfwActive
                     )
                 } else {
                     openAiClient.streamChatCompletion(
@@ -296,23 +379,59 @@ class ChatViewModel(
             return
         }
 
+        val currentSafety = safetyAndMediaState.value
+        val route = MediaRoutingResolver.resolveVoiceRoute(
+            config = currentSafety.mediaRouting,
+            session = session,
+            activeProviderId = selectedProviderId.value,
+            providers = providers.value
+        )
+
         viewModelScope.launch {
             _isSynthesizingAudio.value = true
             _speakingMessageId.value = messageId
             try {
-                val wavBytes = geminiAiService.synthesizeSpeech(
-                    text = text,
-                    voiceName = activePersona.voiceName,
-                    voiceStyle = activePersona.voiceStyle,
-                    expressive = true
-                )
+                val audioBytes: ByteArray = if (
+                    route.engineType == ResolvedEngineType.EXTERNAL_BYOK &&
+                    route.provider != null
+                ) {
+                    try {
+                        val extVoice = MediaRoutingResolver.mapPersonaVoiceToOpenAi(
+                            geminiVoiceName = activePersona.voiceName,
+                            customVoiceOverride = currentSafety.mediaRouting.voiceExternalVoice
+                        )
+                        openAiClient.synthesizeSpeech(
+                            config = route.provider,
+                            text = text,
+                            voice = extVoice,
+                            modelOverride = route.effectiveModelId
+                        )
+                    } catch (extErr: Exception) {
+                        if (!route.fallbackAllowed) throw extErr
+                        Log.w(TAG, "External /audio/speech failed, falling back to Gemini TTS: ${extErr.message}")
+                        geminiAiService.synthesizeSpeech(
+                            text = text,
+                            voiceName = activePersona.voiceName,
+                            voiceStyle = activePersona.voiceStyle,
+                            expressive = !isGuestMode
+                        )
+                    }
+                } else {
+                    geminiAiService.synthesizeSpeech(
+                        text = text,
+                        voiceName = activePersona.voiceName,
+                        voiceStyle = activePersona.voiceStyle,
+                        expressive = !isGuestMode
+                    )
+                }
+
                 _isSynthesizingAudio.value = false
-                audioPlayer.playWavBytes(wavBytes)
+                audioPlayer.playAudioBytes(audioBytes, appContext)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Gemini TTS failed", e)
-                _transientError.value = "Suara Gemini TTS gagal: ${e.localizedMessage ?: "Error"}"
+                Log.e(TAG, "TTS failed", e)
+                _transientError.value = "Suara TTS gagal: ${e.localizedMessage ?: "Error"}"
             } finally {
                 _isSynthesizingAudio.value = false
                 if (!audioPlayer.isPlaying.value) {
@@ -346,6 +465,13 @@ class ChatViewModel(
                 if (activePersona.roleplayScenario.isNotBlank()) {
                     append("Scenario: ${activePersona.roleplayScenario.take(120)}. ")
                 }
+            }
+            val safety = safetyAndMediaState.value
+            if (safety.isEffectiveUnfilteredActive) {
+                append("Mode: Unfiltered. ")
+            }
+            if (safety.isEffectiveNsfwActive) {
+                append("Mode: 18+ NSFW Roleplay. ")
             }
             if (recentTurns.isNotBlank()) append("Recent chat: $recentTurns")
         }

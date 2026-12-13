@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -37,6 +38,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -63,14 +65,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.AgeVerificationPolicy
 import com.example.data.local.GuestLimits
 import com.example.data.local.GuestQuotaManager
 import com.example.data.local.GuestUsageSnapshot
+import com.example.data.local.MediaRoutingConfig
 import com.example.data.local.ProviderVaultRepository
+import com.example.data.local.SafetyAndMediaState
+import com.example.data.local.UserSafetyAndMediaPreferences
+import com.example.data.model.ExternalProviderConfig
+import com.example.data.model.GEMINI_PROVIDER_ID
 import com.example.data.repository.AppSession
 import com.example.data.repository.CompanionRepository
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.auth.signOut
+import com.example.ui.components.AgeVerificationDialog
+import com.example.ui.components.MediaRoutingConfigCard
+import com.example.ui.components.SafetyUnfilteredCard
 import kotlinx.coroutines.launch
 
 data class DashboardUiSnapshot(
@@ -81,7 +92,10 @@ data class DashboardUiSnapshot(
     val localGuestCustomPersonaCount: Int,
     val isSigningIn: Boolean = false,
     val isSyncingCloud: Boolean = false,
-    val errorText: String? = null
+    val errorText: String? = null,
+    val safetyState: SafetyAndMediaState = SafetyAndMediaState(),
+    val activeProviderId: String = GEMINI_PROVIDER_ID,
+    val providers: List<ExternalProviderConfig> = emptyList()
 )
 
 @Composable
@@ -94,7 +108,9 @@ fun DashboardScreen(
     onOpenCreator: () -> Unit,
     onOpenProviders: () -> Unit,
     onOpenMediaStudio: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    safetyPrefs: UserSafetyAndMediaPreferences? = null,
+    onBack: () -> Unit = onOpenCompanions
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -105,6 +121,11 @@ fun DashboardScreen(
     val providers by providerVault.providersFlow.collectAsStateWithLifecycle(
         initialValue = listOf(ProviderVaultRepository.builtInGeminiProvider)
     )
+    val activeProviderId by providerVault.activeProviderIdFlow.collectAsStateWithLifecycle(
+        initialValue = GEMINI_PROVIDER_ID
+    )
+    val safetyState by (safetyPrefs?.stateFlow ?: remember { kotlinx.coroutines.flow.MutableStateFlow(SafetyAndMediaState()) })
+        .collectAsStateWithLifecycle(initialValue = SafetyAndMediaState())
 
     var localCustomCount by remember { mutableIntStateOf(0) }
     var isSigningIn by remember { mutableStateOf(false) }
@@ -133,7 +154,10 @@ fun DashboardScreen(
         localGuestCustomPersonaCount = localCustomCount,
         isSigningIn = isSigningIn,
         isSyncingCloud = isSyncingCloud,
-        errorText = errorText
+        errorText = errorText,
+        safetyState = safetyState,
+        activeProviderId = activeProviderId,
+        providers = providers
     )
 
     Scaffold(
@@ -192,6 +216,51 @@ fun DashboardScreen(
             onOpenCreator = onOpenCreator,
             onOpenProviders = onOpenProviders,
             onOpenMediaStudio = onOpenMediaStudio,
+            onVerifyAdultAge = { y, m, d, consent ->
+                val prefs = safetyPrefs ?: return@DashboardContent AgeVerificationPolicy.ValidationResult(false, 0, "Preferensi belum tersedia")
+                val res = prefs.verifyAdultAge(
+                    birthYear = y,
+                    birthMonth = m,
+                    birthDay = d,
+                    adultConsentConfirmed = consent,
+                    enableUnfilteredImmediately = true,
+                    enableNsfwImmediately = true
+                )
+                if (res.isValidAdult) {
+                    snackbarMessage = "Verifikasi 18+ berhasil. Toggle Unfiltered & NSFW siap diatur (mengikuti kebijakan tiap model)."
+                } else {
+                    res.errorMessage?.let { errorText = it }
+                }
+                res
+            },
+            onToggleUnfiltered = { enabled ->
+                scope.launch {
+                    val ok = safetyPrefs?.setUnfilteredEnabled(enabled) ?: false
+                    if (ok) {
+                        snackbarMessage = if (enabled) "Mode Unfiltered: ON" else "Mode Unfiltered: OFF"
+                    }
+                }
+            },
+            onToggleNsfw = { enabled ->
+                scope.launch {
+                    val ok = safetyPrefs?.setNsfwEnabled(enabled) ?: false
+                    if (ok) {
+                        snackbarMessage = if (enabled) "Mode NSFW (18+): ON" else "Mode NSFW (18+): OFF"
+                    }
+                }
+            },
+            onRevokeVerification = {
+                scope.launch {
+                    safetyPrefs?.revokeAgeVerification()
+                    snackbarMessage = "Verifikasi 18+ dicabut; Unfiltered & NSFW dimatikan."
+                }
+            },
+            onUpdateMediaRouting = { transform ->
+                scope.launch {
+                    safetyPrefs?.updateMediaRouting(transform)
+                }
+            },
+            onBack = onBack,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
@@ -209,10 +278,20 @@ fun DashboardContent(
     onOpenCreator: () -> Unit,
     onOpenProviders: () -> Unit,
     onOpenMediaStudio: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onVerifyAdultAge: suspend (Int, Int, Int, Boolean) -> AgeVerificationPolicy.ValidationResult = { y, m, d, c ->
+        AgeVerificationPolicy.validateBirthDate(y, m, d, c)
+    },
+    onToggleNsfw: (Boolean) -> Unit = {},
+    onToggleUnfiltered: (Boolean) -> Unit = onToggleNsfw,
+    onRevokeVerification: () -> Unit = {},
+    onUpdateMediaRouting: ((MediaRoutingConfig) -> MediaRoutingConfig) -> Unit = {},
+    onBack: () -> Unit = {}
 ) {
     val isGuest = snapshot.session.isGuest
     val authSession = snapshot.session as? AppSession.Authenticated
+    val scope = rememberCoroutineScope()
+    var showAgeDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
@@ -226,11 +305,27 @@ fun DashboardContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Dashboard App",
-                        style = MaterialTheme.typography.displaySmall,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("dashboard_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back"
+                            )
+                        }
+                        Text(
+                            text = "Dashboard App",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Surface(
                         color = if (isGuest) {
                             MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.75f)
@@ -488,6 +583,28 @@ fun DashboardContent(
             }
         }
 
+        // 18+ Verification & Unfiltered / NSFW Settings Toggles
+        item {
+            SafetyUnfilteredCard(
+                safetyState = snapshot.safetyState,
+                onOpenAgeVerification = { showAgeDialog = true },
+                onToggleUnfiltered = onToggleUnfiltered,
+                onToggleNsfw = onToggleNsfw,
+                onRevokeVerification = onRevokeVerification
+            )
+        }
+
+        // Unified Voice, Image & Video Media Routing Configuration Card
+        item {
+            MediaRoutingConfigCard(
+                session = snapshot.session,
+                routing = snapshot.safetyState.mediaRouting,
+                activeProviderId = snapshot.activeProviderId,
+                providers = snapshot.providers,
+                onUpdateRouting = onUpdateMediaRouting
+            )
+        }
+
         // Comparison Summary Card
         item {
             Card(
@@ -508,7 +625,7 @@ fun DashboardContent(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     ComparisonLine(
-                        label = "4 Karakter Bawaan + Gemini AI Chat/TTS",
+                        label = "4 Karakter Bawaan + 525+ Core Personas + Gemini AI",
                         guestOk = true
                     )
                     ComparisonLine(
@@ -530,6 +647,23 @@ fun DashboardContent(
                 }
             }
         }
+    }
+
+    if (showAgeDialog) {
+        AgeVerificationDialog(
+            initialBirthYear = snapshot.safetyState.verifiedBirthYear,
+            initialBirthMonth = snapshot.safetyState.verifiedBirthMonth,
+            initialBirthDay = snapshot.safetyState.verifiedBirthDay,
+            onDismiss = { showAgeDialog = false },
+            onConfirmAge = { year, month, day, consent ->
+                scope.launch {
+                    val res = onVerifyAdultAge(year, month, day, consent)
+                    if (res.isValidAdult) {
+                        showAgeDialog = false
+                    }
+                }
+            }
+        )
     }
 }
 

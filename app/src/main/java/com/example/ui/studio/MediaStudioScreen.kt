@@ -47,8 +47,11 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Explicit
 import androidx.compose.material.icons.filled.FaceRetouchingNatural
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,6 +63,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -70,11 +74,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -90,6 +97,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.GuestLimits
+import com.example.data.local.ResolvedEngineType
+import com.example.data.repository.AppSession
+import com.example.ui.components.AgeVerificationDialog
+import com.example.ui.components.CorePersonaPickerSheetContent
+import com.example.ui.components.MediaRoutingConfigCard
 import com.example.ui.components.SuggestableOutlinedTextField
 import com.example.ui.components.UpgradeToDashboardDialog
 import com.example.video.VideoMotionStyle
@@ -114,10 +126,23 @@ fun MediaStudioScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val genState by viewModel.genState.collectAsStateWithLifecycle()
     val personas by viewModel.personas.collectAsStateWithLifecycle()
+    val selectedPersonaSnapshot by viewModel.selectedPersonaSnapshot.collectAsStateWithLifecycle()
+    val coreEntries by viewModel.coreEntries.collectAsStateWithLifecycle()
     val providers by viewModel.externalProviders.collectAsStateWithLifecycle()
+    val activeProviderId by viewModel.activeProviderId.collectAsStateWithLifecycle()
     val usageSnapshot by viewModel.usageSnapshot.collectAsStateWithLifecycle()
+    val safetyState by viewModel.safetyAndMediaState.collectAsStateWithLifecycle()
+    val resolvedVoiceRoute by viewModel.resolvedVoiceRoute.collectAsStateWithLifecycle()
+    val resolvedImageRoute by viewModel.resolvedImageRoute.collectAsStateWithLifecycle()
+    val resolvedVideoRoute by viewModel.resolvedVideoRoute.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    var showAgeGateDialog by remember { mutableStateOf(false) }
+    var showRoutingSheet by remember { mutableStateOf(false) }
+    var showCorePickerSheet by remember { mutableStateOf(false) }
+    val sessionForUi = remember(viewModel.isGuestMode) {
+        if (viewModel.isGuestMode) AppSession.Guest else AppSession.Authenticated("user")
+    }
 
     LaunchedEffect(uiState.statusNotice) {
         uiState.statusNotice?.let { msg ->
@@ -154,7 +179,7 @@ fun MediaStudioScreen(
         }
     }
 
-    val selectedPersona = personas.firstOrNull { it.id == uiState.selectedPersonaId }
+    val selectedPersona = selectedPersonaSnapshot ?: personas.firstOrNull { it.id == uiState.selectedPersonaId }
     val generatedFrames = (genState as? StudioGenerationState.Success)?.frames.orEmpty()
     val previewBitmap = generatedFrames.getOrNull(uiState.selectedFrameIndex) ?: uiState.referenceBitmap
 
@@ -167,10 +192,11 @@ fun MediaStudioScreen(
                     containerColor = MaterialTheme.colorScheme.surface
                 ),
                 navigationIcon = {
-                    if (onBack != null) {
-                        IconButton(onClick = onBack, modifier = Modifier.testTag("studio_back_button")) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        }
+                    IconButton(
+                        onClick = { onBack?.invoke() },
+                        modifier = Modifier.testTag("studio_back_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 title = {
@@ -222,6 +248,90 @@ fun MediaStudioScreen(
                 }
             }
 
+            // Safety 18+ & Media Routing Strip
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    onClick = {
+                        if (!safetyState.isAge18Verified) {
+                            showAgeGateDialog = true
+                        } else {
+                            val nextOn = !safetyState.isEffectiveAnyAdultActive
+                            viewModel.setNsfwUnfilteredEnabled(nextOn)
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (safetyState.isEffectiveAnyAdultActive) {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (safetyState.isEffectiveAnyAdultActive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("studio_18plus_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Explicit,
+                            contentDescription = "Toggle 18+ Unfiltered & NSFW Mode",
+                            tint = if (safetyState.isEffectiveAnyAdultActive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = when {
+                                safetyState.isEffectiveUnfilteredActive && safetyState.isEffectiveNsfwActive -> "Unfiltered + NSFW"
+                                safetyState.isEffectiveUnfilteredActive -> "Unfiltered: ON"
+                                safetyState.isEffectiveNsfwActive -> "NSFW 18+: ON"
+                                safetyState.isAge18Verified -> "Filter Standar (18+)"
+                                else -> "18+ Terkunci"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = { showRoutingSheet = true },
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .weight(1.1f)
+                        .testTag("studio_routing_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Hub,
+                            contentDescription = "Configure Voice Image Video Routing",
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Routing Media",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
             // Mode Switcher: Avatar / Foto / Video Reel
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(StudioMediaMode.entries) { mode ->
@@ -238,22 +348,46 @@ fun MediaStudioScreen(
                 }
             }
 
-            // Target Persona Selector
-            if (personas.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Target Persona Selector + 525+ Core Picker
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
                         text = "Karakter Target",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(personas, key = { it.id }) { persona ->
+                    if (coreEntries.isNotEmpty()) {
+                        TextButton(
+                            onClick = { showCorePickerSheet = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("studio_open_core_picker_button")
+                        ) {
+                            Icon(Icons.Filled.People, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Pilih 525+ Core (${coreEntries.size})", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (selectedPersonaSnapshot != null && personas.none { it.id == selectedPersonaSnapshot?.id }) {
+                        item(key = selectedPersonaSnapshot?.id ?: "core_selected") {
                             FilterChip(
-                                selected = uiState.selectedPersonaId == persona.id,
-                                onClick = { viewModel.selectPersona(persona) },
-                                label = { Text(persona.name) }
+                                selected = true,
+                                onClick = { },
+                                label = { Text("${selectedPersonaSnapshot?.name} (Core)") }
                             )
                         }
+                    }
+                    items(personas, key = { it.id }) { persona ->
+                        FilterChip(
+                            selected = uiState.selectedPersonaId == persona.id,
+                            onClick = { viewModel.selectPersona(persona) },
+                            label = { Text(persona.name) }
+                        )
                     }
                 }
             }
@@ -349,6 +483,12 @@ fun MediaStudioScreen(
                             }
                         }
 
+                        Text(
+                            text = "Video Route: ${resolvedVideoRoute.routeSummary} · Voice: ${resolvedVoiceRoute.routeSummary}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -369,7 +509,10 @@ fun MediaStudioScreen(
 
                             Button(
                                 onClick = viewModel::exportVideoReel,
-                                enabled = !uiState.isExportingVideo && generatedFrames.isNotEmpty(),
+                                enabled = !uiState.isExportingVideo && (
+                                    generatedFrames.isNotEmpty() ||
+                                        resolvedVideoRoute.engineType == ResolvedEngineType.EXTERNAL_BYOK
+                                    ),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .weight(1.4f)
@@ -502,7 +645,7 @@ fun MediaStudioScreen(
             // Provider Engine Picker
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "Engine Generator Gambar",
+                    text = "Engine Generator Gambar · Route aktif: ${resolvedImageRoute.routeSummary}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -644,6 +787,82 @@ fun MediaStudioScreen(
         onDismiss = viewModel::clearUpgradePrompt,
         onGoToDashboard = onOpenDashboard
     )
+
+    if (showAgeGateDialog) {
+        AgeVerificationDialog(
+            initialBirthYear = safetyState.verifiedBirthYear,
+            onDismiss = { showAgeGateDialog = false },
+            onConfirmAge = { year, month, day, consent ->
+                scope.launch {
+                    val res = viewModel.verifyAdultAge(year, month, day, consent)
+                    if (res.isValidAdult) {
+                        showAgeGateDialog = false
+                    }
+                }
+            }
+        )
+    }
+
+    if (showRoutingSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showRoutingSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    IconButton(
+                        onClick = { showRoutingSheet = false },
+                        modifier = Modifier.testTag("studio_routing_sheet_back_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                    Text(
+                        text = "Konfigurasi Media Routing",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+                MediaRoutingConfigCard(
+                    session = sessionForUi,
+                    routing = safetyState.mediaRouting,
+                    activeProviderId = activeProviderId,
+                    providers = providers,
+                    onUpdateRouting = viewModel::updateMediaRouting
+                )
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+    }
+
+    if (showCorePickerSheet) {
+        val coreSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showCorePickerSheet = false },
+            sheetState = coreSheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            CorePersonaPickerSheetContent(
+                title = "Pilih 525+ Core Persona untuk Studio",
+                entries = coreEntries,
+                onBack = { showCorePickerSheet = false },
+                onSelectEntry = { chosen ->
+                    viewModel.selectCorePersona(chosen)
+                    showCorePickerSheet = false
+                }
+            )
+        }
+    }
 }
 
 @Composable
