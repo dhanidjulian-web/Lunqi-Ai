@@ -67,6 +67,7 @@ import com.example.ui.components.CategoryPill
 import com.example.ui.components.CharacterSpecSheet
 import com.example.ui.components.PersonaAvatar
 import com.example.ui.components.SuggestableOutlinedTextField
+import com.example.ui.components.UpgradeToDashboardDialog
 
 @Composable
 fun CompanionsScreen(
@@ -77,12 +78,15 @@ fun CompanionsScreen(
     onCreatePersona: () -> Unit,
     onEditPersona: (String) -> Unit,
     onOpenMediaStudio: (String?) -> Unit = {},
+    onOpenDashboard: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.filteredState.collectAsStateWithLifecycle()
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val actionMessage by viewModel.actionMessage.collectAsStateWithLifecycle()
+    val upgradePromptMessage by viewModel.upgradePromptMessage.collectAsStateWithLifecycle()
+    val usageSnapshot by viewModel.usageSnapshot.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingDeleteId by remember { mutableStateOf<String?>(null) }
@@ -129,40 +133,69 @@ fun CompanionsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Luna AI",
                             style = MaterialTheme.typography.displaySmall,
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
-                            text = "Pilih Persona & Mulai Interaksi",
+                            text = if (viewModel.isGuestMode) {
+                                "Mode Tamu · Sisa ${usageSnapshot.remainingMessages} pesan, ${usageSnapshot.remainingCalls} call hari ini"
+                            } else {
+                                "Akun Google · Akses Penuh Tanpa Batasan"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Surface(
-                        onClick = { onOpenMediaStudio(null) },
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.testTag("open_media_studio_pill")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(
+                            onClick = onOpenDashboard,
+                            color = if (viewModel.isGuestMode) {
+                                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.8f)
+                            } else {
+                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f)
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.testTag("companions_mode_pill")
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.AutoAwesome,
-                                contentDescription = "Open Persona Media Studio",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
                             Text(
-                                text = "Studio AI",
+                                text = if (viewModel.isGuestMode) "Tamu" else "Pro",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                color = if (viewModel.isGuestMode) {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                },
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                             )
+                        }
+                        Surface(
+                            onClick = { onOpenMediaStudio(null) },
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.testTag("open_media_studio_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = "Open Persona Media Studio",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Studio AI",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
                         }
                     }
                 }
@@ -314,8 +347,12 @@ fun CompanionsScreen(
                                 PersonaCard(
                                     persona = persona,
                                     onChat = { onOpenChat(persona.id) },
-                                    onVoiceCall = { onOpenVoiceCall(persona.id) },
-                                    onVideoCall = { onOpenVideoCall(persona.id) },
+                                    onVoiceCall = {
+                                        viewModel.tryConsumeCallQuota { onOpenVoiceCall(persona.id) }
+                                    },
+                                    onVideoCall = {
+                                        viewModel.tryConsumeCallQuota { onOpenVideoCall(persona.id) }
+                                    },
                                     onEdit = { onEditPersona(persona.id) },
                                     onStudio = { onOpenMediaStudio(persona.id) },
                                     onSpec = { inspectingSpecPersona = persona },
@@ -365,6 +402,12 @@ fun CompanionsScreen(
             onOpenStudio = { onOpenMediaStudio(specPersona.id) }
         )
     }
+
+    UpgradeToDashboardDialog(
+        message = upgradePromptMessage,
+        onDismiss = viewModel::clearUpgradePrompt,
+        onGoToDashboard = onOpenDashboard
+    )
 }
 
 @Composable

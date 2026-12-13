@@ -1,6 +1,7 @@
 package com.example.ui.providers
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,18 +22,24 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -41,6 +49,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +62,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -60,48 +70,52 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.GuestLimits
 import com.example.data.model.ExternalProviderConfig
 import com.example.data.model.PersonaAssets
-import com.example.ui.auth.signOut
+import com.example.data.remote.ByokValidationReport
+import com.example.data.remote.DiscoveredModel
+import com.example.data.remote.OpenAiCompatibleClient
+import com.example.data.remote.ProviderTestResult
 import com.example.ui.components.SuggestChipTray
 import com.example.ui.components.SuggestTogglePill
 import com.example.ui.components.SuggestableOutlinedTextField
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
+import com.example.ui.components.UpgradeToDashboardDialog
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProvidersScreen(
     viewModel: ProvidersViewModel,
+    isGuestMode: Boolean = false,
+    onOpenDashboard: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val activeProviderId by viewModel.activeProviderId.collectAsStateWithLifecycle()
     val testingProviderId by viewModel.testingProviderId.collectAsStateWithLifecycle()
     val editorTestResult by viewModel.editorTestResult.collectAsStateWithLifecycle()
+    val modelProbeResult by viewModel.modelProbeResult.collectAsStateWithLifecycle()
+    val discoveredModels by viewModel.discoveredModels.collectAsStateWithLifecycle()
     val isTestingInEditor by viewModel.isTestingInEditor.collectAsStateWithLifecycle()
+    val isProbingModel by viewModel.isProbingModel.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val upgradePromptMessage by viewModel.upgradePromptMessage.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var editingProvider by remember { mutableStateOf<ExternalProviderConfig?>(null) }
     var showEditorSheet by remember { mutableStateOf(false) }
+    var pickingModelForProvider by remember { mutableStateOf<ExternalProviderConfig?>(null) }
 
     LaunchedEffect(statusMessage) {
         statusMessage?.let {
@@ -118,14 +132,14 @@ fun ProvidersScreen(
             FloatingActionButton(
                 onClick = {
                     editingProvider = null
-                    viewModel.clearEditorTestResult()
+                    viewModel.clearEditorTestState()
                     showEditorSheet = true
                 },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.testTag("add_provider_fab")
             ) {
-                Icon(Icons.Filled.Add, contentDescription = "Add OpenAI-compatible provider")
+                Icon(Icons.Filled.Add, contentDescription = "Add BYOK OpenAI-compatible provider")
             }
         }
     ) { innerPadding ->
@@ -144,13 +158,13 @@ fun ProvidersScreen(
             item {
                 Column {
                     Text(
-                        text = "AI Providers & Vault",
+                        text = "BYOK & AI Providers",
                         style = MaterialTheme.typography.displaySmall,
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Kelola endpoint OpenAI-compatible & Google Gemini secara bersamaan.",
+                        text = "Bring Your Own Key: atur Base URL & API Key OpenAI-compatible, validasi koneksi, lalu cari & pilih model.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -175,10 +189,51 @@ fun ProvidersScreen(
                             tint = MaterialTheme.colorScheme.secondary
                         )
                         Text(
-                            text = "Seluruh API Key pihak ketiga dienkripsi lokal menggunakan Android Keystore AES-256-GCM dan tidak pernah dikirim ke cloud.",
+                            text = "Seluruh API Key BYOK dienkripsi lokal menggunakan Android Keystore AES-256-GCM dan tidak pernah dikirim ke cloud.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
+                    }
+                }
+            }
+
+            if (isGuestMode) {
+                item {
+                    val customExtCount = providers.count { !it.isBuiltInGemini }
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.48f),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Mode Tamu: Maksimal ${GuestLimits.MAX_EXTERNAL_PROVIDERS} endpoint BYOK ($customExtCount/${GuestLimits.MAX_EXTERNAL_PROVIDERS}).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            }
+                            TextButton(onClick = onOpenDashboard) {
+                                Text("Buka Dashboard")
+                            }
+                        }
                     }
                 }
             }
@@ -192,63 +247,17 @@ fun ProvidersScreen(
                     isTesting = isTesting,
                     onActivate = { viewModel.setActiveProvider(provider.id) },
                     onTest = { viewModel.testSavedProvider(provider) },
+                    onBrowseModels = {
+                        pickingModelForProvider = provider
+                        viewModel.fetchModelsForSavedProvider(provider)
+                    },
                     onEdit = {
                         editingProvider = provider
-                        viewModel.clearEditorTestResult()
+                        viewModel.clearEditorTestState()
                         showEditorSheet = true
                     },
                     onDelete = { viewModel.deleteProvider(provider.id) }
                 )
-            }
-
-            // Account & Sign Out Card
-            item {
-                val user = Firebase.auth.currentUser
-                Card(
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                    ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = user?.displayName ?: "Akun Google",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = user?.email ?: "Signed in",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { signOut(credentialManager, scope) },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.testTag("sign_out_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Logout,
-                                contentDescription = "Sign out",
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Keluar")
-                        }
-                    }
-                }
             }
         }
     }
@@ -260,15 +269,22 @@ fun ProvidersScreen(
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surface
         ) {
-            ProviderEditorSheetContent(
+            ByokEditorSheetContent(
                 initial = editingProvider,
-                isTesting = isTestingInEditor,
-                testResult = editorTestResult,
-                onTest = { name, url, key, model ->
+                isCheckingModels = isTestingInEditor,
+                isProbingModel = isProbingModel,
+                endpointResult = editorTestResult,
+                modelProbeResult = modelProbeResult,
+                discoveredModels = discoveredModels,
+                validateInputs = viewModel::validateByokDraft,
+                onCheckAndFetchModels = { name, url, key, model ->
                     viewModel.testDraftEndpoint(name, url, key, model)
                 },
+                onTestSelectedModel = { name, url, key, model, temp ->
+                    viewModel.testSelectedModelInEditor(name, url, key, model, temp)
+                },
                 onSave = { name, url, key, model, temp, activate ->
-                    viewModel.saveExternalProvider(
+                    val saved = viewModel.saveExternalProvider(
                         existingId = editingProvider?.id,
                         name = name,
                         baseUrl = url,
@@ -277,11 +293,40 @@ fun ProvidersScreen(
                         temperature = temp,
                         activateImmediately = activate
                     )
-                    showEditorSheet = false
+                    if (saved) {
+                        showEditorSheet = false
+                    }
                 }
             )
         }
     }
+
+    pickingModelForProvider?.let { targetProvider ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { pickingModelForProvider = null },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            SavedProviderModelPickerSheet(
+                provider = targetProvider,
+                isLoading = isTestingInEditor,
+                testResult = editorTestResult,
+                discoveredModels = discoveredModels,
+                onRefresh = { viewModel.fetchModelsForSavedProvider(targetProvider) },
+                onSelectModel = { modelId ->
+                    viewModel.applyModelToSavedProvider(targetProvider, modelId)
+                    pickingModelForProvider = null
+                }
+            )
+        }
+    }
+
+    UpgradeToDashboardDialog(
+        message = upgradePromptMessage,
+        onDismiss = viewModel::clearUpgradePrompt,
+        onGoToDashboard = onOpenDashboard
+    )
 }
 
 @Composable
@@ -291,6 +336,7 @@ private fun ProviderCard(
     isTesting: Boolean,
     onActivate: () -> Unit,
     onTest: () -> Unit,
+    onBrowseModels: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -420,17 +466,29 @@ private fun ProviderCard(
 
                 if (!provider.isBuiltInGemini) {
                     OutlinedButton(
+                        onClick = onBrowseModels,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Model", maxLines = 1)
+                    }
+
+                    OutlinedButton(
                         onClick = onTest,
                         enabled = !isTesting,
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         if (isTesting) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         } else {
-                            Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Uji Koneksi")
+                            Text("Uji", maxLines = 1)
                         }
                     }
                 }
@@ -440,11 +498,18 @@ private fun ProviderCard(
 }
 
 @Composable
-private fun ProviderEditorSheetContent(
+fun ByokEditorSheetContent(
     initial: ExternalProviderConfig?,
-    isTesting: Boolean,
-    testResult: com.example.data.remote.ProviderTestResult?,
-    onTest: (String, String, String, String) -> Unit,
+    isCheckingModels: Boolean,
+    isProbingModel: Boolean,
+    endpointResult: ProviderTestResult?,
+    modelProbeResult: ProviderTestResult?,
+    discoveredModels: List<DiscoveredModel>,
+    validateInputs: (baseUrl: String, apiKey: String) -> ByokValidationReport = { url, key ->
+        OpenAiCompatibleClient().validateByokInputs(url, key)
+    },
+    onCheckAndFetchModels: (String, String, String, String) -> Unit,
+    onTestSelectedModel: (String, String, String, String, Float) -> Unit,
     onSave: (String, String, String, String, Float, Boolean) -> Unit
 ) {
     var name by remember { mutableStateOf(initial?.name ?: "") }
@@ -456,28 +521,33 @@ private fun ProviderEditorSheetContent(
     var activateImmediately by remember { mutableStateOf(true) }
     var apiKeySuggestEnabled by remember { mutableStateOf(false) }
     var apiKeyGuideHint by remember { mutableStateOf<String?>(null) }
+    var modelSearchQuery by remember { mutableStateOf("") }
+    var selectedFamilyFilter by remember { mutableStateOf("Semua") }
+
+    val validation = remember(baseUrl, apiKey) { validateInputs(baseUrl, apiKey) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .testTag("byok_editor_sheet"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = if (initial == null) "Tambah Endpoint OpenAI-Compatible" else "Edit Endpoint",
+            text = if (initial == null) "Tambah BYOK OpenAI-Compatible" else "Edit Konfigurasi BYOK",
             style = MaterialTheme.typography.headlineSmall
         )
 
         Text(
-            text = "Preset Cepat:",
+            text = "1. Pilih Preset atau Isi Endpoint Manual:",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(PersonaAssets.providerPresets) { preset ->
                 FilterChip(
-                    selected = baseUrl == preset.baseUrl,
+                    selected = validation.normalizedBaseUrl == preset.baseUrl,
                     onClick = {
                         name = preset.label
                         baseUrl = preset.baseUrl
@@ -510,6 +580,16 @@ private fun ProviderEditorSheetContent(
             singleLine = true
         )
 
+        // Inline Live Validation Banner for Base URL
+        ValidationHintLine(
+            isError = validation.baseUrlError != null,
+            isWarning = validation.warningMessage != null,
+            text = validation.baseUrlError
+                ?: validation.warningMessage
+                ?: "Format URL valid → ${validation.normalizedBaseUrl}",
+            testTag = "byok_url_validation_status"
+        )
+
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
@@ -519,7 +599,7 @@ private fun ProviderEditorSheetContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "API Key (Terenkripsi Keystore)",
+                    text = "API Key (Terenkripsi Android Keystore)",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
@@ -544,11 +624,26 @@ private fun ProviderEditorSheetContent(
                     }
                 },
                 visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                isError = validation.apiKeyError != null,
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("provider_apikey_input")
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            ValidationHintLine(
+                isError = validation.apiKeyError != null,
+                isWarning = false,
+                text = validation.apiKeyError ?: when {
+                    validation.isLocalHost && apiKey.isBlank() ->
+                        "Mode lokal terdeteksi — API Key boleh dikosongkan."
+                    apiKey.isBlank() ->
+                        "Perbaiki Base URL terlebih dahulu, atau masukkan API Key."
+                    else ->
+                        "Format API Key valid (${apiKey.trim().length} karakter)."
+                },
+                testTag = "byok_apikey_validation_status"
             )
             SuggestChipTray(
                 visible = apiKeySuggestEnabled,
@@ -574,16 +669,112 @@ private fun ProviderEditorSheetContent(
             )
         }
 
+        // Step 2: Check & Fetch Models
+        Button(
+            onClick = {
+                onCheckAndFetchModels(
+                    name,
+                    validation.normalizedBaseUrl,
+                    apiKey.trim(),
+                    modelId
+                )
+            },
+            enabled = validation.isValid && !isCheckingModels,
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.secondary,
+                contentColor = MaterialTheme.colorScheme.onSecondary
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("test_endpoint_button")
+        ) {
+            if (isCheckingModels) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onSecondary
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Memvalidasi & Mengambil Model...")
+            } else {
+                Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Cek Validasi & Cari Daftar Model")
+            }
+        }
+
+        endpointResult?.let { res ->
+            ProbeStatusBanner(result = res, testTag = "byok_endpoint_result_banner")
+        }
+
+        // Step 3: Search & Pick Model
+        Text(
+            text = "2. Cari & Pilih Model AI:",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary
+        )
+
+        if (discoveredModels.isNotEmpty()) {
+            ByokModelPickerSection(
+                models = discoveredModels,
+                selectedModelId = modelId,
+                searchQuery = modelSearchQuery,
+                onSearchQueryChange = { modelSearchQuery = it },
+                selectedFamily = selectedFamilyFilter,
+                onSelectFamily = { selectedFamilyFilter = it },
+                onSelectModel = { picked -> modelId = picked }
+            )
+        }
+
         SuggestableOutlinedTextField(
             value = modelId,
             onValueChange = { modelId = it },
-            label = "Model ID *",
+            label = "Model ID Aktif *",
             placeholder = "gpt-4o-mini / llama-3.3-70b-versatile",
-            staticSuggestions = PersonaAssets.providerPresets.map { it.suggestedModel },
+            staticSuggestions = if (discoveredModels.isNotEmpty()) {
+                discoveredModels.take(6).map { it.id }
+            } else {
+                PersonaAssets.providerPresets.map { it.suggestedModel }
+            },
             suggestTag = "provider_model_suggest",
             inputTag = "provider_model_input",
             singleLine = true
         )
+
+        // Step 4: Live Chat Completion Test on Selected Model
+        OutlinedButton(
+            onClick = {
+                onTestSelectedModel(
+                    name,
+                    validation.normalizedBaseUrl,
+                    apiKey.trim(),
+                    modelId.trim(),
+                    temperature
+                )
+            },
+            enabled = validation.isValid && modelId.isNotBlank() && !isProbingModel,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("byok_test_model_button")
+        ) {
+            if (isProbingModel) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Menguji Respon Chat Model...")
+            } else {
+                Icon(Icons.Filled.Verified, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Tes Chat Model (${modelId.ifBlank { "-" }})")
+            }
+        }
+
+        modelProbeResult?.let { probe ->
+            ProbeStatusBanner(result = probe, testTag = "byok_model_probe_banner")
+        }
 
         Column {
             Text(
@@ -597,9 +788,7 @@ private fun ProviderEditorSheetContent(
             )
         }
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(
                 checked = activateImmediately,
                 onCheckedChange = { activateImmediately = it }
@@ -610,78 +799,326 @@ private fun ProviderEditorSheetContent(
             )
         }
 
-        testResult?.let { res ->
-            Surface(
-                color = if (res.success) {
-                    Color(0xFF163D2E)
-                } else {
-                    MaterialTheme.colorScheme.errorContainer
-                },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+        Button(
+            onClick = {
+                onSave(
+                    name,
+                    validation.normalizedBaseUrl,
+                    apiKey.trim(),
+                    modelId.trim(),
+                    temperature,
+                    activateImmediately
+                )
+            },
+            enabled = name.isNotBlank() && validation.isValid && modelId.isNotBlank(),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 24.dp)
+                .height(52.dp)
+                .testTag("save_endpoint_button")
+        ) {
+            Text("Simpan Endpoint BYOK")
+        }
+    }
+}
+
+@Composable
+fun ByokModelPickerSection(
+    models: List<DiscoveredModel>,
+    selectedModelId: String,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    selectedFamily: String,
+    onSelectFamily: (String) -> Unit,
+    onSelectModel: (String) -> Unit,
+    listMaxHeightDp: Int = 220
+) {
+    val familyChips = remember(models) {
+        buildList {
+            add("Semua")
+            if (models.any { it.id.contains("gpt", ignoreCase = true) || it.id.contains("o1", ignoreCase = true) || it.id.contains("o3", ignoreCase = true) }) add("GPT")
+            if (models.any { it.id.contains("llama", ignoreCase = true) }) add("Llama")
+            if (models.any { it.id.contains("deepseek", ignoreCase = true) }) add("DeepSeek")
+            if (models.any { it.id.contains("claude", ignoreCase = true) }) add("Claude")
+            if (models.any { it.id.contains("gemini", ignoreCase = true) }) add("Gemini")
+            if (models.any { it.id.contains("qwen", ignoreCase = true) }) add("Qwen")
+            if (models.any { it.id.contains(":free", ignoreCase = true) }) add("Free")
+        }
+    }
+
+    val effectiveFamily = if (selectedFamily in familyChips) selectedFamily else "Semua"
+
+    val filteredModels = remember(models, searchQuery, effectiveFamily) {
+        val q = searchQuery.trim().lowercase()
+        models.filter { m ->
+            val familyMatch = when (effectiveFamily) {
+                "GPT" -> m.id.contains("gpt", true) || m.id.contains("o1", true) || m.id.contains("o3", true)
+                "Llama" -> m.id.contains("llama", true)
+                "DeepSeek" -> m.id.contains("deepseek", true)
+                "Claude" -> m.id.contains("claude", true)
+                "Gemini" -> m.id.contains("gemini", true)
+                "Qwen" -> m.id.contains("qwen", true)
+                "Free" -> m.id.contains(":free", true)
+                else -> true
+            }
+            val queryMatch = q.isEmpty() ||
+                m.id.lowercase().contains(q) ||
+                m.ownedBy.lowercase().contains(q)
+            familyMatch && queryMatch
+        }
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.52f),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("byok_model_picker_section")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text(
-                        text = res.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (res.success) Color(0xFFA6F4C5) else MaterialTheme.colorScheme.onErrorContainer
-                    )
-                    if (res.discoveredModels.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Ketuk model untuk memilih:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFA6F4C5)
+                Text(
+                    text = "Daftar Model Endpoint (${filteredModels.size}/${models.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchQueryChange,
+                placeholder = { Text("Cari nama model (gpt-4o, llama, deepseek...)") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search models") },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { onSearchQueryChange("") }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear model search")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("byok_model_search_input")
+            )
+
+            if (familyChips.size > 1) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(familyChips) { family ->
+                        FilterChip(
+                            selected = effectiveFamily == family,
+                            onClick = { onSelectFamily(family) },
+                            label = { Text(family, style = MaterialTheme.typography.labelSmall) }
                         )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(res.discoveredModels) { discovered ->
-                                FilterChip(
-                                    selected = modelId == discovered,
-                                    onClick = { modelId = discovered },
-                                    label = { Text(discovered, style = MaterialTheme.typography.labelSmall) }
+                    }
+                }
+            }
+
+            if (filteredModels.isEmpty()) {
+                Text(
+                    text = "Tidak ada model yang cocok dengan pencarian \"$searchQuery\".",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = listMaxHeightDp.dp)
+                        .testTag("byok_discovered_models_list")
+                ) {
+                    items(filteredModels, key = { it.id }) { model ->
+                        val isSelected = model.id == selectedModelId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectModel(model.id) }
+                                .padding(horizontal = 8.dp, vertical = 10.dp)
+                                .testTag("byok_model_item_${model.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = model.id,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val metaParts = buildList {
+                                    if (model.ownedBy.isNotBlank()) add(model.ownedBy)
+                                    model.contextLength?.let { ctx ->
+                                        add(if (ctx >= 1000) "${ctx / 1000}K ctx" else "$ctx ctx")
+                                    }
+                                }
+                                if (metaParts.isNotEmpty()) {
+                                    Text(
+                                        text = metaParts.joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = "Selected model",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                     }
                 }
             }
         }
+    }
+}
 
+@Composable
+private fun SavedProviderModelPickerSheet(
+    provider: ExternalProviderConfig,
+    isLoading: Boolean,
+    testResult: ProviderTestResult?,
+    discoveredModels: List<DiscoveredModel>,
+    onRefresh: () -> Unit,
+    onSelectModel: (String) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    var family by remember { mutableStateOf("Semua") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 24.dp)
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedButton(
-                onClick = { onTest(name, baseUrl, apiKey, modelId) },
-                enabled = !isTesting,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(50.dp)
-                    .testTag("test_endpoint_button")
-            ) {
-                if (isTesting) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Uji Koneksi")
-                }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Pilih Model · ${provider.name}",
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                Text(
+                    text = "Aktif saat ini: ${provider.modelId}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
-
-            Button(
-                onClick = { onSave(name, baseUrl, apiKey, modelId, temperature, activateImmediately) },
-                enabled = name.isNotBlank() && baseUrl.isNotBlank() && modelId.isNotBlank(),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .weight(1.2f)
-                    .height(50.dp)
-                    .testTag("save_endpoint_button")
-            ) {
-                Text("Simpan Endpoint")
+            OutlinedButton(onClick = onRefresh, enabled = !isLoading) {
+                Text("Muat Ulang")
             }
         }
+
+        if (isLoading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator()
+            }
+        } else {
+            testResult?.let { res ->
+                ProbeStatusBanner(result = res, testTag = "saved_picker_status_banner")
+            }
+            if (discoveredModels.isNotEmpty()) {
+                ByokModelPickerSection(
+                    models = discoveredModels,
+                    selectedModelId = provider.modelId,
+                    searchQuery = query,
+                    onSearchQueryChange = { query = it },
+                    selectedFamily = family,
+                    onSelectFamily = { family = it },
+                    onSelectModel = onSelectModel,
+                    listMaxHeightDp = 360
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun ValidationHintLine(
+    isError: Boolean,
+    isWarning: Boolean,
+    text: String,
+    testTag: String
+) {
+    val color = when {
+        isError -> MaterialTheme.colorScheme.error
+        isWarning -> Color(0xFFFFB74D)
+        else -> Color(0xFF5CE0A8)
+    }
+    val icon = when {
+        isError -> Icons.Filled.ErrorOutline
+        isWarning -> Icons.Filled.WarningAmber
+        else -> Icons.Filled.CheckCircle
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = color,
+            modifier = Modifier.size(14.dp)
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ProbeStatusBanner(
+    result: ProviderTestResult,
+    testTag: String
+) {
+    Surface(
+        color = if (result.success) {
+            Color(0xFF163D2E)
+        } else {
+            MaterialTheme.colorScheme.errorContainer
+        },
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+    ) {
+        Text(
+            text = result.message,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (result.success) Color(0xFFA6F4C5) else MaterialTheme.colorScheme.onErrorContainer,
+            modifier = Modifier.padding(12.dp)
+        )
     }
 }

@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.data.local.GuestLimits
 import com.example.data.model.PersonaAssets
 import com.example.data.model.PersonaCategory
 import com.example.ui.components.PersonaAvatar
@@ -91,10 +92,12 @@ fun CharacterCreatorScreen(
     viewModel: CharacterCreatorViewModel,
     onBack: (() -> Unit)? = null,
     onOpenMediaStudio: ((personaId: String, draftName: String, draftDetails: String) -> Unit)? = null,
+    onOpenDashboard: () -> Unit = {},
     onSaved: (String) -> Unit
 ) {
     val context = LocalContext.current
     val form by viewModel.form.collectAsStateWithLifecycle()
+    val customPersonaCount by viewModel.customPersonaCount.collectAsStateWithLifecycle()
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val previewReply by viewModel.previewReply.collectAsStateWithLifecycle()
     val isPreviewTesting by viewModel.isPreviewTesting.collectAsStateWithLifecycle()
@@ -180,6 +183,40 @@ fun CharacterCreatorScreen(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (viewModel.isGuestMode && form.editingPersonaId.isBlank()) {
+                val reached = customPersonaCount >= GuestLimits.MAX_CUSTOM_PERSONAS
+                Surface(
+                    color = if (reached) {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+                    } else {
+                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f)
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (reached) {
+                                "Slot karakter Mode Tamu penuh ($customPersonaCount/${GuestLimits.MAX_CUSTOM_PERSONAS})."
+                            } else {
+                                "Mode Tamu: $customPersonaCount/${GuestLimits.MAX_CUSTOM_PERSONAS} slot karakter kustom terpakai."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onOpenDashboard) {
+                            Text("Buka Dashboard")
+                        }
+                    }
+                }
+            }
+
             // One-tap Realistic Persona Profile Generator (AI)
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
@@ -672,12 +709,25 @@ fun CharacterCreatorScreen(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = err,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(14.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = err,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        if (form.guestLimitReached) {
+                            Button(
+                                onClick = onOpenDashboard,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("creator_upgrade_dashboard_button")
+                            ) {
+                                Text("Masuk Google di Dashboard")
+                            }
+                        }
+                    }
                 }
             }
 

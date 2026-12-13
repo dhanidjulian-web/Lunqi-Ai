@@ -3,9 +3,12 @@ package com.example.ui.companions
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.GuestLimits
+import com.example.data.local.GuestQuotaManager
+import com.example.data.local.GuestUsageSnapshot
 import com.example.data.model.Persona
 import com.example.data.model.PersonaCategory
-import com.example.data.repository.FirestoreRepository
+import com.example.data.repository.CompanionRepository
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,8 +28,9 @@ sealed interface CompanionsUiState {
 }
 
 class CompanionsViewModel(
-    private val firestoreRepository: FirestoreRepository,
-    private val currentUserId: String
+    private val repository: CompanionRepository,
+    private val quotaManager: GuestQuotaManager,
+    val isGuestMode: Boolean
 ) : ViewModel() {
 
     companion object {
@@ -43,8 +47,18 @@ class CompanionsViewModel(
     private val _actionMessage = MutableStateFlow<String?>(null)
     val actionMessage: StateFlow<String?> = _actionMessage.asStateFlow()
 
+    private val _upgradePromptMessage = MutableStateFlow<String?>(null)
+    val upgradePromptMessage: StateFlow<String?> = _upgradePromptMessage.asStateFlow()
+
+    val usageSnapshot: StateFlow<GuestUsageSnapshot> = quotaManager.usageFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = GuestUsageSnapshot()
+        )
+
     private val allPersonasState: StateFlow<CompanionsUiState> =
-        firestoreRepository.observePersonas(currentUserId)
+        repository.observePersonas()
             .map<List<Persona>, CompanionsUiState> { CompanionsUiState.Success(it) }
             .catch { error ->
                 val firestoreError = generateSequence(error) { it.cause }
@@ -89,7 +103,7 @@ class CompanionsViewModel(
 
     init {
         viewModelScope.launch {
-            val result = firestoreRepository.seedStarterPersonasIfEmpty(currentUserId)
+            val result = repository.seedStarterPersonasIfEmpty()
             result.onFailure { err ->
                 Log.w(TAG, "Starter persona seeding skipped/failed: ${err.message}")
             }
@@ -104,9 +118,24 @@ class CompanionsViewModel(
         _searchQuery.value = query
     }
 
+    fun tryConsumeCallQuota(onAllowed: () -> Unit) {
+        if (!isGuestMode) {
+            onAllowed()
+            return
+        }
+        viewModelScope.launch {
+            if (quotaManager.tryConsumeCallQuota()) {
+                onAllowed()
+            } else {
+                _upgradePromptMessage.value =
+                    "Kuota panggilan Mode Tamu (${GuestLimits.MAX_DAILY_CALLS}/hari) sudah habis. Masuk dengan Google di Dashboard untuk panggilan tanpa batasan."
+            }
+        }
+    }
+
     fun deletePersona(personaId: String) {
         viewModelScope.launch {
-            val res = firestoreRepository.deletePersona(currentUserId, personaId)
+            val res = repository.deletePersona(personaId)
             res.onSuccess {
                 _actionMessage.value = "Karakter berhasil dihapus."
             }.onFailure { err ->
@@ -117,5 +146,9 @@ class CompanionsViewModel(
 
     fun clearActionMessage() {
         _actionMessage.value = null
+    }
+
+    fun clearUpgradePrompt() {
+        _upgradePromptMessage.value = null
     }
 }

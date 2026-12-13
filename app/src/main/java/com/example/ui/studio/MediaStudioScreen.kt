@@ -89,7 +89,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.GuestLimits
 import com.example.ui.components.SuggestableOutlinedTextField
+import com.example.ui.components.UpgradeToDashboardDialog
 import com.example.video.VideoMotionStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -104,7 +106,8 @@ fun MediaStudioScreen(
     viewModel: MediaStudioViewModel,
     onBack: (() -> Unit)? = null,
     onAvatarApplied: ((String) -> Unit)? = null,
-    onSendPhotoToChat: ((Bitmap) -> Unit)? = null
+    onSendPhotoToChat: ((Bitmap) -> Unit)? = null,
+    onOpenDashboard: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -112,6 +115,7 @@ fun MediaStudioScreen(
     val genState by viewModel.genState.collectAsStateWithLifecycle()
     val personas by viewModel.personas.collectAsStateWithLifecycle()
     val providers by viewModel.externalProviders.collectAsStateWithLifecycle()
+    val usageSnapshot by viewModel.usageSnapshot.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -193,6 +197,31 @@ fun MediaStudioScreen(
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (viewModel.isGuestMode) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Mode Tamu: Sisa ${usageSnapshot.remainingStudioImages}/${GuestLimits.MAX_DAILY_STUDIO_IMAGES} foto hari ini · Ekspor .MP4 khusus Google.",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onOpenDashboard) {
+                            Text("Dashboard")
+                        }
+                    }
+                }
+            }
+
             // Mode Switcher: Avatar / Foto / Video Reel
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(StudioMediaMode.entries) { mode ->
@@ -609,6 +638,12 @@ fun MediaStudioScreen(
             }
         }
     }
+
+    UpgradeToDashboardDialog(
+        message = uiState.upgradePromptMessage,
+        onDismiss = viewModel::clearUpgradePrompt,
+        onGoToDashboard = onOpenDashboard
+    )
 }
 
 @Composable

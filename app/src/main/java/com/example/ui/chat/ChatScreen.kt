@@ -94,6 +94,7 @@ import com.example.ui.components.CharacterSpecSheet
 import com.example.ui.components.PersonaAvatar
 import com.example.ui.components.SuggestChipTray
 import com.example.ui.components.SuggestTogglePill
+import com.example.ui.components.UpgradeToDashboardDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -106,7 +107,8 @@ fun ChatScreen(
     onStartVoiceCall: () -> Unit,
     onStartVideoCall: () -> Unit,
     onOpenMediaStudio: () -> Unit = {},
-    onEditPersona: () -> Unit = {}
+    onEditPersona: () -> Unit = {},
+    onOpenDashboard: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val persona by viewModel.persona.collectAsStateWithLifecycle()
@@ -119,6 +121,8 @@ fun ChatScreen(
     val isAudioPlaying by viewModel.isAudioPlaying.collectAsStateWithLifecycle()
     val autoSpeak by viewModel.autoSpeak.collectAsStateWithLifecycle()
     val transientError by viewModel.transientError.collectAsStateWithLifecycle()
+    val upgradePromptMessage by viewModel.upgradePromptMessage.collectAsStateWithLifecycle()
+    val usageSnapshot by viewModel.usageSnapshot.collectAsStateWithLifecycle()
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val selectedProviderId by viewModel.selectedProviderId.collectAsStateWithLifecycle()
 
@@ -277,7 +281,7 @@ fun ChatScreen(
                 },
                 actions = {
                     IconButton(
-                        onClick = onStartVoiceCall,
+                        onClick = { viewModel.tryConsumeCallQuota(onStartVoiceCall) },
                         modifier = Modifier.testTag("chat_voice_call_button")
                     ) {
                         Icon(
@@ -287,7 +291,7 @@ fun ChatScreen(
                         )
                     }
                     IconButton(
-                        onClick = onStartVideoCall,
+                        onClick = { viewModel.tryConsumeCallQuota(onStartVideoCall) },
                         modifier = Modifier.testTag("chat_video_call_button")
                     ) {
                         Icon(
@@ -587,7 +591,11 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Balas ke ${persona?.name ?: "Karakter"}",
+                            text = if (viewModel.isGuestMode) {
+                                "Balas ke ${persona?.name ?: "Karakter"} · Sisa ${usageSnapshot.remainingMessages} pesan"
+                            } else {
+                                "Balas ke ${persona?.name ?: "Karakter"}"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -741,6 +749,12 @@ fun ChatScreen(
             )
         }
     }
+
+    UpgradeToDashboardDialog(
+        message = upgradePromptMessage,
+        onDismiss = viewModel::clearUpgradePrompt,
+        onGoToDashboard = onOpenDashboard
+    )
 }
 
 @Composable

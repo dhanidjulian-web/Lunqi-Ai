@@ -5,6 +5,9 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.WavAudioPlayer
+import com.example.data.local.GuestLimits
+import com.example.data.local.GuestQuotaManager
+import com.example.data.local.GuestUsageSnapshot
 import com.example.data.local.ProviderVaultRepository
 import com.example.data.model.ChatMessage
 import com.example.data.model.ExternalProviderConfig
@@ -12,7 +15,7 @@ import com.example.data.model.GEMINI_PROVIDER_ID
 import com.example.data.model.Persona
 import com.example.data.remote.GeminiAiService
 import com.example.data.remote.OpenAiCompatibleClient
-import com.example.data.repository.FirestoreRepository
+import com.example.data.repository.CompanionRepository
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -21,7 +24,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -33,12 +35,13 @@ sealed interface MessagesUiState {
 }
 
 class ChatViewModel(
-    private val firestoreRepository: FirestoreRepository,
+    private val repository: CompanionRepository,
+    private val quotaManager: GuestQuotaManager,
     private val providerVault: ProviderVaultRepository,
     private val geminiAiService: GeminiAiService,
     private val openAiClient: OpenAiCompatibleClient,
     private val audioPlayer: WavAudioPlayer,
-    private val currentUserId: String,
+    val isGuestMode: Boolean,
     private val personaId: String
 ) : ViewModel() {
 
@@ -52,6 +55,16 @@ class ChatViewModel(
 
     private val _personaError = MutableStateFlow<String?>(null)
     val personaError: StateFlow<String?> = _personaError.asStateFlow()
+
+    val usageSnapshot: StateFlow<GuestUsageSnapshot> = quotaManager.usageFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = GuestUsageSnapshot()
+        )
+
+    private val _upgradePromptMessage = MutableStateFlow<String?>(null)
+    val upgradePromptMessage: StateFlow<String?> = _upgradePromptMessage.asStateFlow()
 
     val providers: StateFlow<List<ExternalProviderConfig>> = providerVault.providersFlow
         .stateIn(
@@ -74,7 +87,7 @@ class ChatViewModel(
     )
 
     val messagesState: StateFlow<MessagesUiState> =
-        firestoreRepository.observeMessages(currentUserId, personaId)
+        repository.observeMessages(personaId)
             .map<List<ChatMessage>, MessagesUiState> { MessagesUiState.Success(it) }
             .catch { error ->
                 val firestoreError = generateSequence(error) { it.cause }
@@ -120,7 +133,7 @@ class ChatViewModel(
 
     private fun loadPersona() {
         viewModelScope.launch {
-            val result = firestoreRepository.getPersona(currentUserId, personaId)
+            val result = repository.getPersona(personaId)
             result.onSuccess { loaded ->
                 _persona.value = loaded
                 if (loaded == null) {
@@ -147,9 +160,28 @@ class ChatViewModel(
         _transientError.value = null
     }
 
+    fun clearUpgradePrompt() {
+        _upgradePromptMessage.value = null
+    }
+
     fun stopAudio() {
         audioPlayer.stop()
         _speakingMessageId.value = null
+    }
+
+    fun tryConsumeCallQuota(onAllowed: () -> Unit) {
+        if (!isGuestMode) {
+            onAllowed()
+            return
+        }
+        viewModelScope.launch {
+            if (quotaManager.tryConsumeCallQuota()) {
+                onAllowed()
+            } else {
+                _upgradePromptMessage.value =
+                    "Kuota panggilan Mode Tamu (${GuestLimits.MAX_DAILY_CALLS}/hari) sudah habis. Masuk dengan Google di Dashboard untuk panggilan tanpa batasan."
+            }
+        }
     }
 
     fun sendMessage(
@@ -174,14 +206,19 @@ class ChatViewModel(
         val currentHistory = (messagesState.value as? MessagesUiState.Success)?.messages.orEmpty()
 
         viewModelScope.launch {
+            if (isGuestMode && !quotaManager.tryConsumeMessageQuota()) {
+                _upgradePromptMessage.value =
+                    "Batas ${GuestLimits.MAX_DAILY_MESSAGES} pesan harian Mode Tamu tercapai. Masuk dengan Google di Dashboard untuk obrolan tanpa batasan."
+                return@launch
+            }
+
             _isSending.value = true
             _transientError.value = null
             _streamingReply.value = ""
 
             try {
-                // 1. Persist user message to Firestore
-                val saveUserRes = firestoreRepository.addMessage(
-                    userId = currentUserId,
+                // 1. Persist user message
+                val saveUserRes = repository.addMessage(
                     personaId = personaId,
                     role = "user",
                     text = effectivePromptText,
@@ -222,8 +259,7 @@ class ChatViewModel(
                 _streamingReply.value = null
 
                 if (finalReply.isNotBlank()) {
-                    firestoreRepository.addMessage(
-                        userId = currentUserId,
+                    repository.addMessage(
                         personaId = personaId,
                         role = "model",
                         text = finalReply,
@@ -289,7 +325,7 @@ class ChatViewModel(
     fun clearConversation() {
         viewModelScope.launch {
             stopAudio()
-            val res = firestoreRepository.clearMessages(currentUserId, personaId)
+            val res = repository.clearMessages(personaId)
             res.onFailure { err ->
                 _transientError.value = err.localizedMessage ?: "Gagal menghapus obrolan."
             }

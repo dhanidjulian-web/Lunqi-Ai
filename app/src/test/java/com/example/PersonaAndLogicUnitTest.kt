@@ -1,11 +1,16 @@
 package com.example
 
+import com.example.data.local.GUEST_USER_ID
+import com.example.data.local.GuestLimits
+import com.example.data.local.GuestUsageSnapshot
+import com.example.data.local.LocalPersonaEntity
 import com.example.data.model.ExternalProviderConfig
 import com.example.data.model.Persona
 import com.example.data.model.PersonaAssets
 import com.example.data.model.PersonaCategory
 import com.example.data.model.StarterPersonas
 import com.example.data.remote.OpenAiCompatibleClient
+import com.example.data.repository.AppSession
 import com.example.ui.creator.CreatorFormState
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -116,4 +121,134 @@ class PersonaAndLogicUnitTest {
             assertTrue(preset.suggestedModel.isNotBlank())
         }
     }
+
+    @Test
+    fun `guest quota snapshot computes remaining counts accurately and clamps at zero`() {
+        val fresh = GuestUsageSnapshot(dayKey = "2026-12-13")
+        assertEquals(GuestLimits.MAX_DAILY_MESSAGES, fresh.remainingMessages)
+        assertEquals(GuestLimits.MAX_DAILY_CALLS, fresh.remainingCalls)
+        assertEquals(GuestLimits.MAX_DAILY_STUDIO_IMAGES, fresh.remainingStudioImages)
+
+        val partiallyUsed = GuestUsageSnapshot(
+            dayKey = "2026-12-13",
+            messagesSentToday = 10,
+            callsStartedToday = 2,
+            studioImagesToday = 1
+        )
+        assertEquals(GuestLimits.MAX_DAILY_MESSAGES - 10, partiallyUsed.remainingMessages)
+        assertEquals(GuestLimits.MAX_DAILY_CALLS - 2, partiallyUsed.remainingCalls)
+        assertEquals(GuestLimits.MAX_DAILY_STUDIO_IMAGES - 1, partiallyUsed.remainingStudioImages)
+
+        val overLimit = GuestUsageSnapshot(
+            dayKey = "2026-12-13",
+            messagesSentToday = 99,
+            callsStartedToday = 50,
+            studioImagesToday = 10
+        )
+        assertEquals(0, overLimit.remainingMessages)
+        assertEquals(0, overLimit.remainingCalls)
+        assertEquals(0, overLimit.remainingStudioImages)
+        assertFalse(GuestLimits.ALLOW_VIDEO_REEL_EXPORT_IN_GUEST)
+    }
+
+    @Test
+    fun `local persona entity preserves all Character Spec fields across Room roundtrip`() {
+        val original = Persona(
+            id = "local_01",
+            userId = "",
+            name = "Serena",
+            tagline = "Evening Companion",
+            category = PersonaCategory.CUSTOM.name,
+            personality = "Calm, witty",
+            background = "Indie cafe owner",
+            roleplayScenario = "Late-night espresso bar",
+            systemPrompt = "You are Serena.",
+            greetingMessage = "Selamat malam!",
+            appearanceSpec = "Warm auburn hair, cream cardigan",
+            speechQuirks = "Soft rhythmic phrasing",
+            interestsAndHobbies = "Vinyl jazz, latte art",
+            boundariesAndRules = "Supportive and grounded",
+            sampleDialogues = "User: Hai\nSerena: Duduk sini yuk."
+        )
+
+        val entity = LocalPersonaEntity.fromPersona(original, id = "local_01", nowMs = 1700000000000L)
+        assertEquals(GUEST_USER_ID, entity.userId)
+        val restored = entity.toPersona()
+        assertEquals("local_01", restored.id)
+        assertEquals("Serena", restored.name)
+        assertEquals("Warm auburn hair, cream cardigan", restored.appearanceSpec)
+        assertEquals("Soft rhythmic phrasing", restored.speechQuirks)
+        assertEquals("Vinyl jazz, latte art", restored.interestsAndHobbies)
+        assertEquals("Supportive and grounded", restored.boundariesAndRules)
+        assertEquals("User: Hai\nSerena: Duduk sini yuk.", restored.sampleDialogues)
+    }
+
+    @Test
+    fun `app session accurately distinguishes Guest Mode vs Authenticated Google Mode`() {
+        val guest: AppSession = AppSession.Guest
+        assertTrue(guest.isGuest)
+        assertEquals(GUEST_USER_ID, guest.effectiveUserId)
+
+        val authed: AppSession = AppSession.Authenticated(
+            uid = "google_uid_123",
+            displayName = "Dhani",
+            email = "dhani@example.com"
+        )
+        assertFalse(authed.isGuest)
+        assertEquals("google_uid_123", authed.effectiveUserId)
+    }
+
+    @Test
+    fun `normalizeBaseUrl strips endpoint suffixes and trailing slashes`() {
+        val client = OpenAiCompatibleClient()
+        assertEquals(
+            "https://api.openai.com/v1",
+            client.normalizeBaseUrl("  https://api.openai.com/v1/chat/completions/  ")
+        )
+        assertEquals(
+            "https://openrouter.ai/api/v1",
+            client.normalizeBaseUrl("https://openrouter.ai/api/v1/models")
+        )
+        assertEquals(
+            "https://api.groq.com/openai/v1",
+            client.normalizeBaseUrl("https://api.groq.com/openai/v1/completions/")
+        )
+    }
+
+    @Test
+    fun `validateByokInputs enforces cloud API key, allows local Ollama, and warns on non-TLS remote`() {
+        val client = OpenAiCompatibleClient()
+
+        val emptyUrl = client.validateByokInputs("", "sk-valid-key-123")
+        assertFalse(emptyUrl.isValid)
+        assertTrue(emptyUrl.baseUrlError != null)
+
+        val spaceUrl = client.validateByokInputs("https://api.openai.com /v1", "sk-valid-key-123")
+        assertFalse(spaceUrl.isValid)
+        assertTrue(spaceUrl.baseUrlError?.contains("spasi") == true)
+
+        val missingCloudKey = client.validateByokInputs("https://api.openai.com/v1", "")
+        assertFalse(missingCloudKey.isValid)
+        assertTrue(missingCloudKey.apiKeyError != null)
+
+        val shortKey = client.validateByokInputs("https://api.openai.com/v1", "sk-12")
+        assertFalse(shortKey.isValid)
+        assertTrue(shortKey.apiKeyError?.contains("pendek") == true)
+
+        val spaceKey = client.validateByokInputs("https://api.openai.com/v1", "sk-abc 12345")
+        assertFalse(spaceKey.isValid)
+        assertTrue(spaceKey.apiKeyError?.contains("spasi") == true)
+
+        val localOllama = client.validateByokInputs("http://10.0.2.2:11434/v1/", "")
+        assertTrue(localOllama.isValid)
+        assertTrue(localOllama.isLocalHost)
+        assertEquals(null, localOllama.warningMessage)
+
+        val remoteHttp = client.validateByokInputs("http://gateway.example.com/v1", "sk-valid-key-123")
+        assertTrue(remoteHttp.isValid)
+        assertFalse(remoteHttp.isLocalHost)
+        assertTrue(remoteHttp.warningMessage?.contains("https://") == true)
+    }
 }
+
+

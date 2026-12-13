@@ -1,0 +1,646 @@
+package com.example.ui.dashboard
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AllInclusive
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PersonOutline
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.GuestLimits
+import com.example.data.local.GuestQuotaManager
+import com.example.data.local.GuestUsageSnapshot
+import com.example.data.local.ProviderVaultRepository
+import com.example.data.repository.AppSession
+import com.example.data.repository.CompanionRepository
+import com.example.ui.auth.onGoogleSignInClicked
+import com.example.ui.auth.signOut
+import kotlinx.coroutines.launch
+
+data class DashboardUiSnapshot(
+    val session: AppSession,
+    val usage: GuestUsageSnapshot,
+    val customPersonaCount: Int,
+    val externalProviderCount: Int,
+    val localGuestCustomPersonaCount: Int,
+    val isSigningIn: Boolean = false,
+    val isSyncingCloud: Boolean = false,
+    val errorText: String? = null
+)
+
+@Composable
+fun DashboardScreen(
+    session: AppSession,
+    companionRepository: CompanionRepository,
+    quotaManager: GuestQuotaManager,
+    providerVault: ProviderVaultRepository,
+    onOpenCompanions: () -> Unit,
+    onOpenCreator: () -> Unit,
+    onOpenProviders: () -> Unit,
+    onOpenMediaStudio: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    val usage by quotaManager.usageFlow.collectAsStateWithLifecycle(initialValue = GuestUsageSnapshot())
+    val customCount by companionRepository.observeCustomPersonaCount().collectAsStateWithLifecycle(initialValue = 0)
+    val providers by providerVault.providersFlow.collectAsStateWithLifecycle(
+        initialValue = listOf(ProviderVaultRepository.builtInGeminiProvider)
+    )
+
+    var localCustomCount by remember { mutableIntStateOf(0) }
+    var isSigningIn by remember { mutableStateOf(false) }
+    var isSyncingCloud by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var snackbarMessage by remember { mutableStateOf<String?>(null) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(session) {
+        localCustomCount = companionRepository.countLocalCustomPersonas()
+    }
+
+    LaunchedEffect(snackbarMessage) {
+        snackbarMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            snackbarMessage = null
+        }
+    }
+
+    val snapshot = DashboardUiSnapshot(
+        session = session,
+        usage = usage,
+        customPersonaCount = customCount,
+        externalProviderCount = providers.count { !it.isBuiltInGemini },
+        localGuestCustomPersonaCount = localCustomCount,
+        isSigningIn = isSigningIn,
+        isSyncingCloud = isSyncingCloud,
+        errorText = errorText
+    )
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) }
+    ) { innerPadding ->
+        DashboardContent(
+            snapshot = snapshot,
+            onGoogleSignIn = {
+                if (!isSigningIn) {
+                    isSigningIn = true
+                    errorText = null
+                    onGoogleSignInClicked(
+                        context = context,
+                        credentialManager = credentialManager,
+                        scope = scope,
+                        onAuthSuccess = {
+                            isSigningIn = false
+                            snackbarMessage = "Berhasil masuk dengan Google! Seluruh fitur tanpa batasan kini aktif."
+                        },
+                        onAuthError = { msg ->
+                            isSigningIn = false
+                            errorText = msg
+                        },
+                        onAuthCancelled = {
+                            isSigningIn = false
+                        }
+                    )
+                }
+            },
+            onSignOut = {
+                signOut(credentialManager, scope) {
+                    snackbarMessage = "Keluar dari Google. Aplikasi kembali ke Mode Tamu (lokal)."
+                }
+            },
+            onSyncGuestToCloud = {
+                if (!isSyncingCloud) {
+                    scope.launch {
+                        isSyncingCloud = true
+                        val result = companionRepository.syncGuestCustomPersonasToCloud()
+                        isSyncingCloud = false
+                        result.onSuccess { synced ->
+                            snackbarMessage = if (synced > 0) {
+                                "$synced karakter lokal berhasil disinkronkan ke Cloud Firestore!"
+                            } else {
+                                "Seluruh karakter lokal sudah ada di Cloud Firestore."
+                            }
+                        }.onFailure { err ->
+                            errorText = err.localizedMessage ?: "Gagal menyinkronkan data ke cloud."
+                        }
+                    }
+                }
+            },
+            onOpenCompanions = onOpenCompanions,
+            onOpenCreator = onOpenCreator,
+            onOpenProviders = onOpenProviders,
+            onOpenMediaStudio = onOpenMediaStudio,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        )
+    }
+}
+
+@Composable
+fun DashboardContent(
+    snapshot: DashboardUiSnapshot,
+    onGoogleSignIn: () -> Unit,
+    onSignOut: () -> Unit,
+    onSyncGuestToCloud: () -> Unit,
+    onOpenCompanions: () -> Unit,
+    onOpenCreator: () -> Unit,
+    onOpenProviders: () -> Unit,
+    onOpenMediaStudio: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isGuest = snapshot.session.isGuest
+    val authSession = snapshot.session as? AppSession.Authenticated
+
+    LazyColumn(
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = modifier.testTag("dashboard_screen")
+    ) {
+        item {
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Dashboard App",
+                        style = MaterialTheme.typography.displaySmall,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Surface(
+                        color = if (isGuest) {
+                            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.75f)
+                        } else {
+                            Color(0xFF163D2E)
+                        },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.testTag("dashboard_mode_badge")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isGuest) Icons.Filled.PersonOutline else Icons.Filled.AllInclusive,
+                                contentDescription = null,
+                                tint = if (isGuest) MaterialTheme.colorScheme.onTertiaryContainer else Color(0xFFA6F4C5),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (isGuest) "Mode Tamu · Terbatas" else "Tanpa Batasan",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isGuest) MaterialTheme.colorScheme.onTertiaryContainer else Color(0xFFA6F4C5)
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (isGuest) {
+                        "Gunakan aplikasi langsung secara lokal tanpa login, atau masuk dengan Google di sini untuk membuka akses penuh & sinkronisasi Cloud."
+                    } else {
+                        "Akun Google terhubung. Seluruh batas harian dibuka dan karakter tersinkronisasi aman di Cloud Firestore."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Google Login / Account Card (ONLY place for Google Sign-In)
+        item {
+            Card(
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isGuest) {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f)
+                    }
+                ),
+                border = BorderStroke(
+                    width = 1.2.dp,
+                    color = if (isGuest) {
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                    }
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isGuest) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                Color(0xFF163D2E)
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isGuest) Icons.Filled.VerifiedUser else Icons.Filled.CloudDone,
+                                    contentDescription = null,
+                                    tint = if (isGuest) MaterialTheme.colorScheme.primary else Color(0xFFA6F4C5),
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = authSession?.displayName?.takeIf { it.isNotBlank() }
+                                    ?: if (isGuest) "Belum Login Google" else "Akun Google Terhubung",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = authSession?.email?.takeIf { it.isNotBlank() }
+                                    ?: "Mode Tamu · Penyimpanan SQLite Lokal",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    snapshot.errorText?.let { err ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+
+                    if (isGuest) {
+                        Button(
+                            onClick = onGoogleSignIn,
+                            enabled = !snapshot.isSigningIn,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("dashboard_google_sign_in_button")
+                        ) {
+                            if (snapshot.isSigningIn) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Login,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Masuk dengan Google · Buka Tanpa Batasan")
+                            }
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (snapshot.localGuestCustomPersonaCount > 0) {
+                                Button(
+                                    onClick = onSyncGuestToCloud,
+                                    enabled = !snapshot.isSyncingCloud,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("dashboard_sync_guest_button")
+                                ) {
+                                    if (snapshot.isSyncingCloud) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.CloudSync,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Sinkronkan ${snapshot.localGuestCustomPersonaCount} Karakter Tamu ke Cloud")
+                                    }
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onSignOut,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("dashboard_sign_out_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Logout,
+                                    contentDescription = "Sign out",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Keluar ke Mode Tamu")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Quota & Access Status
+        item {
+            Text(
+                text = if (isGuest) "Kuota Mode Tamu (Harian & Lokal)" else "Status Akses Penuh (Tanpa Batasan)",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                QuotaStatRow(
+                    icon = Icons.AutoMirrored.Filled.Chat,
+                    title = "Pesan Chat AI",
+                    used = snapshot.usage.messagesSentToday,
+                    max = if (isGuest) GuestLimits.MAX_DAILY_MESSAGES else null,
+                    unlimitedLabel = "Tanpa Batasan Pesan Harian",
+                    onClick = onOpenCompanions
+                )
+                QuotaStatRow(
+                    icon = Icons.Filled.AutoAwesome,
+                    title = "Karakter Kustom",
+                    used = snapshot.customPersonaCount,
+                    max = if (isGuest) GuestLimits.MAX_CUSTOM_PERSONAS else null,
+                    unlimitedLabel = "Karakter Kustom Tanpa Batasan (Cloud)",
+                    onClick = onOpenCreator
+                )
+                QuotaStatRow(
+                    icon = Icons.Filled.Call,
+                    title = "Panggilan Voice & Video Live",
+                    used = snapshot.usage.callsStartedToday,
+                    max = if (isGuest) GuestLimits.MAX_DAILY_CALLS else null,
+                    unlimitedLabel = "Panggilan Suara & Video Tanpa Batasan",
+                    onClick = onOpenCompanions
+                )
+                QuotaStatRow(
+                    icon = Icons.Filled.Movie,
+                    title = "Persona Studio (Foto & Video Reel)",
+                    used = snapshot.usage.studioImagesToday,
+                    max = if (isGuest) GuestLimits.MAX_DAILY_STUDIO_IMAGES else null,
+                    unlimitedLabel = "Foto AI & Ekspor Video .MP4 Aktif",
+                    lockedFeatureHint = if (isGuest) "Ekspor Video .MP4 terkunci di Mode Tamu" else null,
+                    onClick = onOpenMediaStudio
+                )
+                QuotaStatRow(
+                    icon = Icons.Filled.Hub,
+                    title = "Endpoint OpenAI-Compatible",
+                    used = snapshot.externalProviderCount,
+                    max = if (isGuest) GuestLimits.MAX_EXTERNAL_PROVIDERS else null,
+                    unlimitedLabel = "Multi-Endpoint Provider Tanpa Batasan",
+                    onClick = onOpenProviders
+                )
+            }
+        }
+
+        // Comparison Summary Card
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Ringkasan Perbandingan Mode",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    ComparisonLine(
+                        label = "4 Karakter Bawaan + Gemini AI Chat/TTS",
+                        guestOk = true
+                    )
+                    ComparisonLine(
+                        label = "Karakter Kustom (${GuestLimits.MAX_CUSTOM_PERSONAS} lokal vs ∞ Cloud)",
+                        guestOk = true
+                    )
+                    ComparisonLine(
+                        label = "Chat (${GuestLimits.MAX_DAILY_MESSAGES}/hari) & Call (${GuestLimits.MAX_DAILY_CALLS}/hari)",
+                        guestOk = true
+                    )
+                    ComparisonLine(
+                        label = "Ekspor Video Motion Reel (.MP4)",
+                        guestOk = false
+                    )
+                    ComparisonLine(
+                        label = "Sinkronisasi Multi-Perangkat Cloud Firestore",
+                        guestOk = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuotaStatRow(
+    icon: ImageVector,
+    title: String,
+    used: Int,
+    max: Int?,
+    unlimitedLabel: String,
+    lockedFeatureHint: String? = null,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Text(
+                    text = if (max != null) "$used / $max" else "∞",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (max != null && used >= max) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                )
+            }
+
+            if (max != null) {
+                val progress = (used.toFloat() / max.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (lockedFeatureHint != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = lockedFeatureHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = unlimitedLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF5CE0A8)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComparisonLine(
+    label: String,
+    guestOk: Boolean
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = if (guestOk) Icons.Filled.CheckCircle else Icons.Filled.Lock,
+            contentDescription = null,
+            tint = if (guestOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = if (guestOk) "$label · Tersedia di Mode Tamu & Google" else "$label · Khusus Akun Google",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}

@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material3.Icon
@@ -45,11 +47,14 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
 import com.example.audio.WavAudioPlayer
+import com.example.data.local.GuestQuotaManager
+import com.example.data.local.LunaRoomDatabase
 import com.example.data.local.ProviderVaultRepository
 import com.example.data.remote.GeminiAiService
 import com.example.data.remote.OpenAiCompatibleClient
+import com.example.data.repository.AppSession
+import com.example.data.repository.CompanionRepository
 import com.example.data.repository.FirestoreRepository
-import com.example.ui.auth.AuthScreen
 import com.example.ui.chat.ChatScreen
 import com.example.ui.chat.ChatViewModel
 import com.example.ui.chat.VideoCallScreen
@@ -58,6 +63,7 @@ import com.example.ui.companions.CompanionsScreen
 import com.example.ui.companions.CompanionsViewModel
 import com.example.ui.creator.CharacterCreatorScreen
 import com.example.ui.creator.CharacterCreatorViewModel
+import com.example.ui.dashboard.DashboardScreen
 import com.example.ui.providers.ProvidersScreen
 import com.example.ui.providers.ProvidersViewModel
 import com.example.ui.studio.MediaStudioScreen
@@ -76,6 +82,7 @@ object AppRoutes {
     const val CREATOR_TAB = "creator_tab"
     const val CREATOR_EDIT = "creator_edit?personaId={personaId}"
     const val PROVIDERS = "providers"
+    const val DASHBOARD = "dashboard"
     const val CHAT = "chat/{personaId}"
     const val VOICE_CALL = "voice_call/{personaId}"
     const val VIDEO_CALL = "video_call/{personaId}"
@@ -127,6 +134,13 @@ private val topLevelTabs = listOf(
         selectedIcon = Icons.Filled.Hub,
         unselectedIcon = Icons.Outlined.Hub,
         testTag = "nav_tab_providers"
+    ),
+    TopLevelTab(
+        route = AppRoutes.DASHBOARD,
+        label = "Dashboard",
+        selectedIcon = Icons.Filled.Dashboard,
+        unselectedIcon = Icons.Outlined.Dashboard,
+        testTag = "nav_tab_dashboard"
     )
 )
 
@@ -146,19 +160,26 @@ fun AppNavigation(
         .collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
 
-    if (user == null) {
-        AuthScreen(onAuthSuccess = {})
+    val session: AppSession = if (user == null) {
+        AppSession.Guest
     } else {
-        val uid = user.uid
-        key(uid) {
-            AuthenticatedShell(currentUserId = uid)
-        }
+        AppSession.Authenticated(
+            uid = user.uid,
+            displayName = user.displayName,
+            email = user.email
+        )
+    }
+
+    val sessionKey = session.effectiveUserId
+    key(sessionKey) {
+        MainAppShell(session = session)
     }
 }
 
 @Composable
-private fun AuthenticatedShell(currentUserId: String) {
+private fun MainAppShell(session: AppSession) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -166,34 +187,51 @@ private fun AuthenticatedShell(currentUserId: String) {
     val showChrome = currentRoute in setOf(
         AppRoutes.COMPANIONS,
         AppRoutes.CREATOR_TAB,
-        AppRoutes.PROVIDERS
+        AppRoutes.PROVIDERS,
+        AppRoutes.DASHBOARD
     )
 
     val geminiAiService = remember { GeminiAiService() }
     val openAiClient = remember { OpenAiCompatibleClient() }
+    val quotaManager = remember(appContext) { GuestQuotaManager(appContext) }
+    val providerVault = remember(appContext) { ProviderVaultRepository(appContext) }
+    val localDb = remember(appContext) { LunaRoomDatabase.getInstance(appContext) }
+    val firestoreRepo = remember(appContext) {
+        val db = FirebaseFirestore.getInstance(appContext.getString(R.string.firestore_database_id))
+        FirestoreRepository(db)
+    }
+    val companionRepository = remember(session, localDb, firestoreRepo) {
+        CompanionRepository(
+            localDb = localDb,
+            firestoreRepository = firestoreRepo,
+            session = session
+        )
+    }
+
+    val sessionId = session.effectiveUserId
+    val isGuestMode = session.isGuest
 
     val companionsViewModel: CompanionsViewModel = viewModel(
-        key = "companions_$currentUserId",
+        key = "companions_$sessionId",
         factory = viewModelFactory {
             initializer {
-                val app = checkNotNull(this[APPLICATION_KEY])
-                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
                 CompanionsViewModel(
-                    firestoreRepository = FirestoreRepository(db),
-                    currentUserId = currentUserId
+                    repository = companionRepository,
+                    quotaManager = quotaManager,
+                    isGuestMode = isGuestMode
                 )
             }
         }
     )
 
     val providersViewModel: ProvidersViewModel = viewModel(
-        key = "providers_$currentUserId",
+        key = "providers_$sessionId",
         factory = viewModelFactory {
             initializer {
-                val app = checkNotNull(this[APPLICATION_KEY])
                 ProvidersViewModel(
-                    vault = ProviderVaultRepository(app),
-                    openAiClient = openAiClient
+                    vault = providerVault,
+                    openAiClient = openAiClient,
+                    isGuestMode = isGuestMode
                 )
             }
         }
@@ -201,6 +239,16 @@ private fun AuthenticatedShell(currentUserId: String) {
 
     val navigateTab: (String) -> Unit = { route ->
         navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    val openDashboardFromAnywhere: () -> Unit = {
+        navController.navigate(AppRoutes.DASHBOARD) {
             popUpTo(navController.graph.findStartDestination().id) {
                 saveState = true
             }
@@ -280,24 +328,24 @@ private fun AuthenticatedShell(currentUserId: String) {
                             onEditPersona = { id -> navController.navigate(AppRoutes.editCreatorRoute(id)) },
                             onOpenMediaStudio = { pid ->
                                 navController.navigate(AppRoutes.mediaStudioRoute(personaId = pid))
-                            }
+                            },
+                            onOpenDashboard = openDashboardFromAnywhere
                         )
                     }
 
                     composable(AppRoutes.CREATOR_TAB) { entry ->
                         val creatorVm: CharacterCreatorViewModel = viewModel(
-                            key = "creator_new_$currentUserId",
+                            key = "creator_new_$sessionId",
                             factory = viewModelFactory {
                                 initializer {
-                                    val app = checkNotNull(this[APPLICATION_KEY])
-                                    val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
                                     CharacterCreatorViewModel(
-                                        firestoreRepository = FirestoreRepository(db),
-                                        providerVault = ProviderVaultRepository(app),
+                                        repository = companionRepository,
+                                        providerVault = providerVault,
                                         geminiAiService = geminiAiService,
                                         openAiClient = openAiClient,
                                         audioPlayer = WavAudioPlayer(),
-                                        currentUserId = currentUserId,
+                                        currentUserId = sessionId,
+                                        isGuestMode = isGuestMode,
                                         personaIdToEdit = null
                                     )
                                 }
@@ -324,6 +372,7 @@ private fun AuthenticatedShell(currentUserId: String) {
                                     )
                                 )
                             },
+                            onOpenDashboard = openDashboardFromAnywhere,
                             onSaved = { savedId ->
                                 navController.navigate(AppRoutes.chatRoute(savedId))
                             }
@@ -336,18 +385,17 @@ private fun AuthenticatedShell(currentUserId: String) {
                     ) { entry ->
                         val editId = entry.arguments?.getString("personaId").orEmpty()
                         val editVm: CharacterCreatorViewModel = viewModel(
-                            key = "creator_edit_${currentUserId}_$editId",
+                            key = "creator_edit_${sessionId}_$editId",
                             factory = viewModelFactory {
                                 initializer {
-                                    val app = checkNotNull(this[APPLICATION_KEY])
-                                    val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
                                     CharacterCreatorViewModel(
-                                        firestoreRepository = FirestoreRepository(db),
-                                        providerVault = ProviderVaultRepository(app),
+                                        repository = companionRepository,
+                                        providerVault = providerVault,
                                         geminiAiService = geminiAiService,
                                         openAiClient = openAiClient,
                                         audioPlayer = WavAudioPlayer(),
-                                        currentUserId = currentUserId,
+                                        currentUserId = sessionId,
+                                        isGuestMode = isGuestMode,
                                         personaIdToEdit = editId
                                     )
                                 }
@@ -374,6 +422,7 @@ private fun AuthenticatedShell(currentUserId: String) {
                                     )
                                 )
                             },
+                            onOpenDashboard = openDashboardFromAnywhere,
                             onSaved = { savedId ->
                                 navController.popBackStack()
                                 navController.navigate(AppRoutes.chatRoute(savedId))
@@ -382,7 +431,26 @@ private fun AuthenticatedShell(currentUserId: String) {
                     }
 
                     composable(AppRoutes.PROVIDERS) {
-                        ProvidersScreen(viewModel = providersViewModel)
+                        ProvidersScreen(
+                            viewModel = providersViewModel,
+                            isGuestMode = isGuestMode,
+                            onOpenDashboard = openDashboardFromAnywhere
+                        )
+                    }
+
+                    composable(AppRoutes.DASHBOARD) {
+                        DashboardScreen(
+                            session = session,
+                            companionRepository = companionRepository,
+                            quotaManager = quotaManager,
+                            providerVault = providerVault,
+                            onOpenCompanions = { navigateTab(AppRoutes.COMPANIONS) },
+                            onOpenCreator = { navigateTab(AppRoutes.CREATOR_TAB) },
+                            onOpenProviders = { navigateTab(AppRoutes.PROVIDERS) },
+                            onOpenMediaStudio = {
+                                navController.navigate(AppRoutes.mediaStudioRoute())
+                            }
+                        )
                     }
 
                     composable(
@@ -391,8 +459,12 @@ private fun AuthenticatedShell(currentUserId: String) {
                     ) { entry ->
                         val pid = entry.arguments?.getString("personaId").orEmpty()
                         val chatVm = rememberChatViewModel(
-                            uid = currentUserId,
+                            sessionId = sessionId,
+                            isGuestMode = isGuestMode,
                             personaId = pid,
+                            repository = companionRepository,
+                            quotaManager = quotaManager,
+                            providerVault = providerVault,
                             geminiAiService = geminiAiService,
                             openAiClient = openAiClient
                         )
@@ -408,7 +480,8 @@ private fun AuthenticatedShell(currentUserId: String) {
                             },
                             onEditPersona = {
                                 navController.navigate(AppRoutes.editCreatorRoute(pid))
-                            }
+                            },
+                            onOpenDashboard = openDashboardFromAnywhere
                         )
                     }
 
@@ -427,19 +500,19 @@ private fun AuthenticatedShell(currentUserId: String) {
                         val draftDetails = entry.arguments?.getString("draftDetails").orEmpty()
 
                         val studioVm: MediaStudioViewModel = viewModel(
-                            key = "studio_${currentUserId}_${pid.orEmpty()}_${draftName}",
+                            key = "studio_${sessionId}_${pid.orEmpty()}_${draftName}",
                             factory = viewModelFactory {
                                 initializer {
                                     val app = checkNotNull(this[APPLICATION_KEY])
-                                    val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
                                     MediaStudioViewModel(
                                         appContext = app,
-                                        firestoreRepository = FirestoreRepository(db),
-                                        providerVault = ProviderVaultRepository(app),
+                                        repository = companionRepository,
+                                        quotaManager = quotaManager,
+                                        providerVault = providerVault,
                                         geminiAiService = geminiAiService,
                                         openAiClient = openAiClient,
                                         audioPlayer = WavAudioPlayer(),
-                                        currentUserId = currentUserId,
+                                        isGuestMode = isGuestMode,
                                         initialPersonaId = pid,
                                         initialDraftName = draftName,
                                         initialDraftDetails = draftDetails
@@ -450,8 +523,12 @@ private fun AuthenticatedShell(currentUserId: String) {
 
                         val chatVmForSend = if (fromChat && !pid.isNullOrBlank()) {
                             rememberChatViewModel(
-                                uid = currentUserId,
+                                sessionId = sessionId,
+                                isGuestMode = isGuestMode,
                                 personaId = pid,
+                                repository = companionRepository,
+                                quotaManager = quotaManager,
+                                providerVault = providerVault,
                                 geminiAiService = geminiAiService,
                                 openAiClient = openAiClient
                             )
@@ -475,7 +552,8 @@ private fun AuthenticatedShell(currentUserId: String) {
                                     )
                                     navController.popBackStack()
                                 }
-                            } else null
+                            } else null,
+                            onOpenDashboard = openDashboardFromAnywhere
                         )
                     }
 
@@ -485,8 +563,12 @@ private fun AuthenticatedShell(currentUserId: String) {
                     ) { entry ->
                         val pid = entry.arguments?.getString("personaId").orEmpty()
                         val chatVm = rememberChatViewModel(
-                            uid = currentUserId,
+                            sessionId = sessionId,
+                            isGuestMode = isGuestMode,
                             personaId = pid,
+                            repository = companionRepository,
+                            quotaManager = quotaManager,
+                            providerVault = providerVault,
                             geminiAiService = geminiAiService,
                             openAiClient = openAiClient
                         )
@@ -506,8 +588,12 @@ private fun AuthenticatedShell(currentUserId: String) {
                     ) { entry ->
                         val pid = entry.arguments?.getString("personaId").orEmpty()
                         val chatVm = rememberChatViewModel(
-                            uid = currentUserId,
+                            sessionId = sessionId,
+                            isGuestMode = isGuestMode,
                             personaId = pid,
+                            repository = companionRepository,
+                            quotaManager = quotaManager,
+                            providerVault = providerVault,
                             geminiAiService = geminiAiService,
                             openAiClient = openAiClient
                         )
@@ -524,24 +610,27 @@ private fun AuthenticatedShell(currentUserId: String) {
 
 @Composable
 private fun rememberChatViewModel(
-    uid: String,
+    sessionId: String,
+    isGuestMode: Boolean,
     personaId: String,
+    repository: CompanionRepository,
+    quotaManager: GuestQuotaManager,
+    providerVault: ProviderVaultRepository,
     geminiAiService: GeminiAiService,
     openAiClient: OpenAiCompatibleClient
 ): ChatViewModel {
     return viewModel(
-        key = "chat_${uid}_$personaId",
+        key = "chat_${sessionId}_$personaId",
         factory = viewModelFactory {
             initializer {
-                val app = checkNotNull(this[APPLICATION_KEY])
-                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
                 ChatViewModel(
-                    firestoreRepository = FirestoreRepository(db),
-                    providerVault = ProviderVaultRepository(app),
+                    repository = repository,
+                    quotaManager = quotaManager,
+                    providerVault = providerVault,
                     geminiAiService = geminiAiService,
                     openAiClient = openAiClient,
                     audioPlayer = WavAudioPlayer(),
-                    currentUserId = uid,
+                    isGuestMode = isGuestMode,
                     personaId = personaId
                 )
             }

@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.WavAudioPlayer
+import com.example.data.local.GuestLimits
 import com.example.data.local.ProviderVaultRepository
 import com.example.data.model.ExternalProviderConfig
 import com.example.data.model.GEMINI_PROVIDER_ID
@@ -11,7 +12,7 @@ import com.example.data.model.Persona
 import com.example.data.model.PersonaCategory
 import com.example.data.remote.GeminiAiService
 import com.example.data.remote.OpenAiCompatibleClient
-import com.example.data.repository.FirestoreRepository
+import com.example.data.repository.CompanionRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -44,7 +45,8 @@ data class CreatorFormState(
     val isLoadingInitial: Boolean = false,
     val isGeneratingProfile: Boolean = false,
     val isSaving: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val guestLimitReached: Boolean = false
 ) {
     fun toPersona(userId: String): Persona = Persona(
         id = editingPersonaId,
@@ -71,12 +73,13 @@ data class CreatorFormState(
 }
 
 class CharacterCreatorViewModel(
-    private val firestoreRepository: FirestoreRepository,
+    private val repository: CompanionRepository,
     private val providerVault: ProviderVaultRepository,
     private val geminiAiService: GeminiAiService,
     private val openAiClient: OpenAiCompatibleClient,
     private val audioPlayer: WavAudioPlayer,
     private val currentUserId: String,
+    val isGuestMode: Boolean,
     private val personaIdToEdit: String?
 ) : ViewModel() {
 
@@ -86,6 +89,13 @@ class CharacterCreatorViewModel(
 
     private val _form = MutableStateFlow(CreatorFormState(isLoadingInitial = !personaIdToEdit.isNullOrBlank()))
     val form: StateFlow<CreatorFormState> = _form.asStateFlow()
+
+    val customPersonaCount: StateFlow<Int> = repository.observeCustomPersonaCount()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = 0
+        )
 
     val providers: StateFlow<List<ExternalProviderConfig>> = providerVault.providersFlow
         .stateIn(
@@ -113,7 +123,7 @@ class CharacterCreatorViewModel(
 
     private fun loadPersona(id: String) {
         viewModelScope.launch {
-            val res = firestoreRepository.getPersona(currentUserId, id)
+            val res = repository.getPersona(id)
             res.onSuccess { p ->
                 if (p != null) {
                     _form.value = CreatorFormState(
@@ -153,7 +163,7 @@ class CharacterCreatorViewModel(
     }
 
     fun updateField(transform: (CreatorFormState) -> CreatorFormState) {
-        _form.update { transform(it).copy(errorMessage = null) }
+        _form.update { transform(it).copy(errorMessage = null, guestLimitReached = false) }
     }
 
     fun toggleTrait(trait: String) {
@@ -354,11 +364,22 @@ class CharacterCreatorViewModel(
         }
 
         viewModelScope.launch {
-            _form.update { it.copy(isSaving = true, errorMessage = null) }
-            val result = firestoreRepository.savePersona(
-                userId = currentUserId,
-                persona = current.toPersona(currentUserId)
-            )
+            _form.update { it.copy(isSaving = true, errorMessage = null, guestLimitReached = false) }
+            if (isGuestMode && current.editingPersonaId.isBlank()) {
+                val customCount = repository.countCustomPersonas()
+                if (customCount >= GuestLimits.MAX_CUSTOM_PERSONAS) {
+                    _form.update {
+                        it.copy(
+                            isSaving = false,
+                            guestLimitReached = true,
+                            errorMessage = "Batas Mode Tamu tercapai (maksimal ${GuestLimits.MAX_CUSTOM_PERSONAS} karakter kustom). Masuk dengan Google di Dashboard untuk karakter tanpa batasan."
+                        )
+                    }
+                    return@launch
+                }
+            }
+
+            val result = repository.savePersona(current.toPersona(currentUserId))
             result.onSuccess { savedId ->
                 _form.update { it.copy(isSaving = false) }
                 onSaved(savedId)

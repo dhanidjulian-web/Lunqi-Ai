@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -21,12 +22,30 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
 
+data class DiscoveredModel(
+    val id: String,
+    val ownedBy: String = "",
+    val contextLength: Int? = null
+)
+
+data class ByokValidationReport(
+    val isValid: Boolean,
+    val normalizedBaseUrl: String,
+    val isLocalHost: Boolean,
+    val baseUrlError: String? = null,
+    val apiKeyError: String? = null,
+    val warningMessage: String? = null
+)
+
 data class ProviderTestResult(
     val success: Boolean,
     val statusCode: Int,
     val latencyMs: Long,
     val discoveredModels: List<String>,
-    val message: String
+    val message: String,
+    val normalizedBaseUrl: String = "",
+    val discoveredModelInfos: List<DiscoveredModel> = emptyList(),
+    val chatProbePassed: Boolean = false
 )
 
 class OpenAiCompatibleClient {
@@ -38,67 +57,202 @@ class OpenAiCompatibleClient {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    private fun normalizeBaseUrl(raw: String): String {
-        return raw.trim().trimEnd('/')
+    fun normalizeBaseUrl(raw: String): String {
+        var cleaned = raw.trim().trimEnd('/')
+        val suffixes = listOf(
+            "/chat/completions",
+            "/completions",
+            "/images/generations",
+            "/models"
+        )
+        for (suffix in suffixes) {
+            if (cleaned.endsWith(suffix, ignoreCase = true)) {
+                cleaned = cleaned.dropLast(suffix.length).trimEnd('/')
+            }
+        }
+        return cleaned
     }
 
-    suspend fun testConnection(config: ExternalProviderConfig): ProviderTestResult =
+    fun validateByokInputs(
+        rawBaseUrl: String,
+        rawApiKey: String
+    ): ByokValidationReport {
+        val normalized = normalizeBaseUrl(rawBaseUrl)
+        var baseUrlError: String? = null
+        var apiKeyError: String? = null
+        var warning: String? = null
+        var isLocal = false
+
+        if (normalized.isEmpty()) {
+            baseUrlError = "Base URL wajib diisi (contoh: https://api.openai.com/v1)."
+        } else if (normalized.any { it.isWhitespace() }) {
+            baseUrlError = "Base URL tidak boleh mengandung spasi."
+        } else if (!normalized.startsWith("http://") && !normalized.startsWith("https://")) {
+            baseUrlError = "Base URL harus diawali http:// atau https://"
+        } else {
+            val parsed = normalized.toHttpUrlOrNull()
+            if (parsed == null || parsed.host.isBlank()) {
+                baseUrlError = "Format Base URL tidak valid."
+            } else {
+                val host = parsed.host.lowercase()
+                isLocal = host == "localhost" ||
+                    host == "127.0.0.1" ||
+                    host == "10.0.2.2" ||
+                    host.startsWith("192.168.") ||
+                    host.startsWith("10.")
+                if (!isLocal && parsed.scheme == "http") {
+                    warning = "Peringatan: http:// non-lokal tidak terenkripsi. Disarankan https://."
+                }
+            }
+        }
+
+        val cleanKey = rawApiKey.trim()
+        if (cleanKey.any { it.isWhitespace() }) {
+            apiKeyError = "API Key tidak boleh mengandung spasi atau baris baru."
+        } else if (!isLocal && cleanKey.isEmpty() && baseUrlError == null) {
+            apiKeyError = "API Key wajib diisi untuk endpoint cloud/remote."
+        } else if (!isLocal && cleanKey.isNotEmpty() && cleanKey.length < 8) {
+            apiKeyError = "API Key terlalu pendek (minimal 8 karakter)."
+        }
+
+        return ByokValidationReport(
+            isValid = baseUrlError == null && apiKeyError == null,
+            normalizedBaseUrl = normalized,
+            isLocalHost = isLocal,
+            baseUrlError = baseUrlError,
+            apiKeyError = apiKeyError,
+            warningMessage = warning
+        )
+    }
+
+    suspend fun fetchAndValidateEndpoint(
+        baseUrl: String,
+        apiKey: String,
+        preferredModelId: String = ""
+    ): ProviderTestResult = withContext(Dispatchers.IO) {
+        val validation = validateByokInputs(baseUrl, apiKey)
+        if (!validation.isValid) {
+            val reason = listOfNotNull(validation.baseUrlError, validation.apiKeyError).joinToString(" ")
+            return@withContext ProviderTestResult(
+                success = false,
+                statusCode = 0,
+                latencyMs = 0L,
+                discoveredModels = emptyList(),
+                message = reason.ifBlank { "Input Base URL atau API Key tidak valid." },
+                normalizedBaseUrl = validation.normalizedBaseUrl
+            )
+        }
+
+        val base = validation.normalizedBaseUrl
+        val cleanKey = apiKey.trim()
+        val startNs = System.nanoTime()
+        try {
+            val modelsReqBuilder = Request.Builder()
+                .url("$base/models")
+                .header("Accept", "application/json")
+                .get()
+            if (cleanKey.isNotEmpty()) {
+                modelsReqBuilder.header("Authorization", "Bearer $cleanKey")
+            }
+
+            client.newCall(modelsReqBuilder.build()).execute().use { response ->
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                val bodyStr = response.body?.string().orEmpty()
+
+                if (response.isSuccessful) {
+                    val modelInfos = parseDiscoveredModels(bodyStr)
+                    val modelIds = modelInfos.map { it.id }
+                    val cleanPreferred = preferredModelId.trim()
+                    val matchInfo = when {
+                        modelIds.isEmpty() ->
+                            "Terhubung (${elapsedMs}ms), namun daftar /models kosong. Anda tetap bisa mengisi Model ID manual."
+                        cleanPreferred.isNotEmpty() && cleanPreferred !in modelIds ->
+                            "Validasi OK (${modelIds.size} model ditemukan, ${elapsedMs}ms). Catatan: '$cleanPreferred' belum ada di daftar—pilih dari daftar di bawah."
+                        else ->
+                            "Validasi OK · ${modelIds.size} model tersedia (${elapsedMs}ms)."
+                    }
+                    return@withContext ProviderTestResult(
+                        success = true,
+                        statusCode = response.code,
+                        latencyMs = elapsedMs,
+                        discoveredModels = modelIds,
+                        message = matchInfo,
+                        normalizedBaseUrl = base,
+                        discoveredModelInfos = modelInfos
+                    )
+                }
+
+                // Some OpenAI-compatible gateways don't implement /models (404/405); try minimal /chat/completions
+                if ((response.code == 404 || response.code == 405) && preferredModelId.isNotBlank()) {
+                    return@withContext testChatCompletionsPing(
+                        base = base,
+                        apiKey = cleanKey,
+                        modelId = preferredModelId.trim(),
+                        startNs = startNs
+                    )
+                }
+
+                val errMsg = extractErrorMessage(bodyStr, "HTTP ${response.code}")
+                val authHint = when (response.code) {
+                    401, 403 -> "Autentikasi ditolak (${response.code}): API Key tidak valid atau akses ditolak. $errMsg"
+                    404 -> "Endpoint /models tidak ditemukan (404). Periksa akhiran /v1 pada Base URL."
+                    else -> "Error endpoint (${response.code}): $errMsg"
+                }
+                return@withContext ProviderTestResult(
+                    success = false,
+                    statusCode = response.code,
+                    latencyMs = elapsedMs,
+                    discoveredModels = emptyList(),
+                    message = authHint,
+                    normalizedBaseUrl = base
+                )
+            }
+        } catch (e: Exception) {
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            ProviderTestResult(
+                success = false,
+                statusCode = 0,
+                latencyMs = elapsedMs,
+                discoveredModels = emptyList(),
+                message = "Koneksi gagal: ${e.localizedMessage ?: "Timeout / host tidak terjangkau"}",
+                normalizedBaseUrl = base
+            )
+        }
+    }
+
+    suspend fun testModelCompletion(config: ExternalProviderConfig): ProviderTestResult =
         withContext(Dispatchers.IO) {
-            val base = normalizeBaseUrl(config.baseUrl)
-            if (!base.startsWith("http://") && !base.startsWith("https://")) {
+            val validation = validateByokInputs(config.baseUrl, config.apiKey)
+            if (!validation.isValid) {
+                val reason = listOfNotNull(validation.baseUrlError, validation.apiKeyError).joinToString(" ")
                 return@withContext ProviderTestResult(
                     success = false,
                     statusCode = 0,
                     latencyMs = 0L,
                     discoveredModels = emptyList(),
-                    message = "Base URL must start with http:// or https://"
+                    message = reason,
+                    normalizedBaseUrl = validation.normalizedBaseUrl
                 )
             }
-
+            val cleanModel = config.modelId.trim()
+            if (cleanModel.isEmpty()) {
+                return@withContext ProviderTestResult(
+                    success = false,
+                    statusCode = 0,
+                    latencyMs = 0L,
+                    discoveredModels = emptyList(),
+                    message = "Pilih atau masukkan Model ID terlebih dahulu sebelum menguji chat model.",
+                    normalizedBaseUrl = validation.normalizedBaseUrl
+                )
+            }
             val startNs = System.nanoTime()
             try {
-                // 1. Try GET /models first
-                val modelsReqBuilder = Request.Builder()
-                    .url("$base/models")
-                    .get()
-                if (config.apiKey.isNotBlank()) {
-                    modelsReqBuilder.header("Authorization", "Bearer ${config.apiKey.trim()}")
-                }
-
-                client.newCall(modelsReqBuilder.build()).execute().use { response ->
-                    val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-                    val bodyStr = response.body?.string().orEmpty()
-
-                    if (response.isSuccessful) {
-                        val models = parseModelsList(bodyStr)
-                        val matchInfo = if (config.modelId.isNotBlank() && models.isNotEmpty() && config.modelId !in models) {
-                            "Connected (${models.size} models found; note '${config.modelId}' not in /models list)."
-                        } else {
-                            "Connected (${models.size} models available, ${elapsedMs}ms)."
-                        }
-                        return@withContext ProviderTestResult(
-                            success = true,
-                            statusCode = response.code,
-                            latencyMs = elapsedMs,
-                            discoveredModels = models.take(25),
-                            message = matchInfo
-                        )
-                    }
-
-                    // Some OpenAI-compatible gateways don't implement /models (404/405); try minimal /chat/completions
-                    if (response.code == 404 || response.code == 405) {
-                        return@withContext testChatCompletionsPing(base, config, startNs)
-                    }
-
-                    val errMsg = extractErrorMessage(bodyStr, "HTTP ${response.code}")
-                    return@withContext ProviderTestResult(
-                        success = false,
-                        statusCode = response.code,
-                        latencyMs = elapsedMs,
-                        discoveredModels = emptyList(),
-                        message = "Auth/Endpoint error (${response.code}): $errMsg"
-                    )
-                }
+                testChatCompletionsPing(
+                    base = validation.normalizedBaseUrl,
+                    apiKey = config.apiKey.trim(),
+                    modelId = cleanModel,
+                    startNs = startNs
+                )
             } catch (e: Exception) {
                 val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
                 ProviderTestResult(
@@ -106,52 +260,77 @@ class OpenAiCompatibleClient {
                     statusCode = 0,
                     latencyMs = elapsedMs,
                     discoveredModels = emptyList(),
-                    message = e.localizedMessage ?: "Connection failed"
+                    message = "Uji chat gagal: ${e.localizedMessage ?: "Error koneksi"}",
+                    normalizedBaseUrl = validation.normalizedBaseUrl
                 )
             }
         }
 
+    suspend fun testConnection(config: ExternalProviderConfig): ProviderTestResult {
+        return fetchAndValidateEndpoint(
+            baseUrl = config.baseUrl,
+            apiKey = config.apiKey,
+            preferredModelId = config.modelId
+        )
+    }
+
     private fun testChatCompletionsPing(
         base: String,
-        config: ExternalProviderConfig,
+        apiKey: String,
+        modelId: String,
         startNs: Long
     ): ProviderTestResult {
         val payload = JSONObject().apply {
-            put("model", config.modelId.ifBlank { "gpt-4o-mini" })
+            put("model", modelId.ifBlank { "gpt-4o-mini" })
             put("max_tokens", 8)
+            put("temperature", 0)
             put("messages", JSONArray().apply {
                 put(JSONObject().apply {
                     put("role", "user")
-                    put("content", "Hi")
+                    put("content", "Reply with OK.")
                 })
             })
         }
         val reqBuilder = Request.Builder()
             .url("$base/chat/completions")
+            .header("Accept", "application/json")
             .post(payload.toString().toRequestBody(jsonMediaType))
-        if (config.apiKey.isNotBlank()) {
-            reqBuilder.header("Authorization", "Bearer ${config.apiKey.trim()}")
+        if (apiKey.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer $apiKey")
         }
 
         client.newCall(reqBuilder.build()).execute().use { response ->
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
             val bodyStr = response.body?.string().orEmpty()
             return if (response.isSuccessful) {
+                val sample = parseUnaryCompletion(bodyStr).trim().take(48)
+                val suffix = if (sample.isNotEmpty()) " · Balasan: \"$sample\"" else ""
                 ProviderTestResult(
                     success = true,
                     statusCode = response.code,
                     latencyMs = elapsedMs,
-                    discoveredModels = listOf(config.modelId).filter { it.isNotBlank() },
-                    message = "Chat endpoint verified (${elapsedMs}ms)."
+                    discoveredModels = listOf(modelId).filter { it.isNotBlank() },
+                    message = "Model '$modelId' terverifikasi aktif (${elapsedMs}ms)$suffix",
+                    normalizedBaseUrl = base,
+                    chatProbePassed = true
                 )
             } else {
                 val errMsg = extractErrorMessage(bodyStr, "HTTP ${response.code}")
+                val statusHint = when (response.code) {
+                    401, 403 -> "API Key ditolak (${response.code}): $errMsg"
+                    402 -> "Saldo/kredit API habis (402): $errMsg"
+                    404 -> "Model '$modelId' atau endpoint /chat/completions tidak ditemukan (404): $errMsg"
+                    429 -> "Rate limit / kuota terlampaui (429): $errMsg"
+                    else -> "Uji chat ditolak (${response.code}): $errMsg"
+                }
                 ProviderTestResult(
                     success = false,
                     statusCode = response.code,
                     latencyMs = elapsedMs,
                     discoveredModels = emptyList(),
-                    message = "Chat endpoint rejected (${response.code}): $errMsg"
+                    message = statusHint,
+                    normalizedBaseUrl = base,
+                    chatProbePassed = false
                 )
             }
         }
@@ -323,17 +502,48 @@ class OpenAiCompatibleClient {
         }
     }
 
-    private fun parseModelsList(raw: String): List<String> {
+    internal fun parseDiscoveredModels(raw: String): List<DiscoveredModel> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return emptyList()
         return try {
-            val json = JSONObject(raw)
-            val data = json.optJSONArray("data") ?: return emptyList()
-            buildList {
-                for (i in 0 until data.length()) {
-                    val item = data.optJSONObject(i)
-                    val id = item?.optString("id").orEmpty()
-                    if (id.isNotBlank()) add(id)
+            val items: JSONArray = when {
+                trimmed.startsWith("[") -> JSONArray(trimmed)
+                trimmed.startsWith("{") -> {
+                    val obj = JSONObject(trimmed)
+                    obj.optJSONArray("data") ?: obj.optJSONArray("models") ?: return emptyList()
+                }
+                else -> return emptyList()
+            }
+            val parsed = buildList {
+                for (i in 0 until items.length()) {
+                    when (val entry = items.opt(i)) {
+                        is String -> {
+                            if (entry.isNotBlank()) add(DiscoveredModel(id = entry.trim()))
+                        }
+                        is JSONObject -> {
+                            val id = entry.optString("id")
+                                .ifBlank { entry.optString("name") }
+                                .ifBlank { entry.optString("model") }
+                                .trim()
+                            if (id.isNotBlank()) {
+                                val owner = entry.optString("owned_by", "")
+                                    .ifBlank { entry.optString("provider", "") }
+                                    .trim()
+                                val ctx = entry.optInt("context_length", -1).takeIf { it > 0 }
+                                    ?: entry.optInt("context_window", -1).takeIf { it > 0 }
+                                add(
+                                    DiscoveredModel(
+                                        id = id,
+                                        ownedBy = owner,
+                                        contextLength = ctx
+                                    )
+                                )
+                            }
+                        }
+                    }
                 }
             }
+            parsed.distinctBy { it.id }.sortedBy { it.id.lowercase() }
         } catch (_: Exception) {
             emptyList()
         }

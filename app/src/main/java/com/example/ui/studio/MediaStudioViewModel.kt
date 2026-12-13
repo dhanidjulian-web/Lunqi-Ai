@@ -7,14 +7,16 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.WavAudioPlayer
+import com.example.data.local.GuestLimits
+import com.example.data.local.GuestQuotaManager
+import com.example.data.local.GuestUsageSnapshot
 import com.example.data.local.ProviderVaultRepository
 import com.example.data.model.ExternalProviderConfig
-import com.example.data.model.GEMINI_PROVIDER_ID
 import com.example.data.model.Persona
 import com.example.data.model.PersonaAssets
-import com.example.data.repository.FirestoreRepository
 import com.example.data.remote.GeminiAiService
 import com.example.data.remote.OpenAiCompatibleClient
+import com.example.data.repository.CompanionRepository
 import com.example.video.PortraitVideoExporter
 import com.example.video.VideoMotionStyle
 import kotlinx.coroutines.CancellationException
@@ -92,17 +94,19 @@ data class MediaStudioUiState(
     val videoExportProgress: Float = 0f,
     val exportedVideoPath: String? = null,
     val isAudioPlaying: Boolean = false,
-    val statusNotice: String? = null
+    val statusNotice: String? = null,
+    val upgradePromptMessage: String? = null
 )
 
 class MediaStudioViewModel(
     private val appContext: Context,
-    private val firestoreRepository: FirestoreRepository,
+    private val repository: CompanionRepository,
+    private val quotaManager: GuestQuotaManager,
     private val providerVault: ProviderVaultRepository,
     private val geminiAiService: GeminiAiService,
     private val openAiClient: OpenAiCompatibleClient,
     private val audioPlayer: WavAudioPlayer,
-    private val currentUserId: String,
+    val isGuestMode: Boolean,
     initialPersonaId: String? = null,
     initialDraftName: String? = null,
     initialDraftDetails: String? = null
@@ -113,13 +117,20 @@ class MediaStudioViewModel(
     }
 
     val personas: StateFlow<List<Persona>> =
-        firestoreRepository.observePersonas(currentUserId)
+        repository.observePersonas()
             .catch { emit(emptyList()) }
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5000L),
                 initialValue = emptyList()
             )
+
+    val usageSnapshot: StateFlow<GuestUsageSnapshot> = quotaManager.usageFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = GuestUsageSnapshot()
+        )
 
     val externalProviders: StateFlow<List<ExternalProviderConfig>> =
         providerVault.providersFlow
@@ -150,7 +161,7 @@ class MediaStudioViewModel(
     init {
         if (!initialPersonaId.isNullOrBlank()) {
             viewModelScope.launch {
-                val res = firestoreRepository.getPersona(currentUserId, initialPersonaId)
+                val res = repository.getPersona(initialPersonaId)
                 res.getOrNull()?.let { persona ->
                     selectPersona(persona)
                 }
@@ -269,6 +280,15 @@ class MediaStudioViewModel(
         }
 
         viewModelScope.launch {
+            if (isGuestMode && !quotaManager.tryConsumeStudioImageQuota()) {
+                _uiState.update {
+                    it.copy(
+                        upgradePromptMessage = "Batas ${GuestLimits.MAX_DAILY_STUDIO_IMAGES} gambar Studio harian Mode Tamu tercapai. Masuk dengan Google di Dashboard untuk generate tanpa batasan."
+                    )
+                }
+                return@launch
+            }
+
             _genState.value = StudioGenerationState.Loading
             _uiState.update { it.copy(statusNotice = null, exportedVideoPath = null) }
             try {
@@ -342,6 +362,15 @@ class MediaStudioViewModel(
     }
 
     fun exportVideoReel() {
+        if (isGuestMode && !GuestLimits.ALLOW_VIDEO_REEL_EXPORT_IN_GUEST) {
+            _uiState.update {
+                it.copy(
+                    upgradePromptMessage = "Ekspor Video Reel .MP4 terkunci di Mode Tamu. Masuk dengan Google di Dashboard untuk merender dan menyimpan video."
+                )
+            }
+            return
+        }
+
         val framesToRender = generatedFrames.toList()
         if (framesToRender.isEmpty()) {
             _uiState.update { it.copy(statusNotice = "Buat atau pilih minimal 1 gambar terlebih dahulu sebelum ekspor video.") }
@@ -432,8 +461,7 @@ class MediaStudioViewModel(
                 val savedPath = PortraitVideoExporter.saveAvatarBitmapToInternal(appContext, frame)
                 val persona = personas.value.firstOrNull { it.id == current.selectedPersonaId }
                 if (persona != null) {
-                    firestoreRepository.savePersona(
-                        currentUserId,
+                    repository.savePersona(
                         persona.copy(avatarKey = "custom", localAvatarPath = savedPath)
                     )
                 }
@@ -464,6 +492,10 @@ class MediaStudioViewModel(
 
     fun clearStatusNotice() {
         _uiState.update { it.copy(statusNotice = null) }
+    }
+
+    fun clearUpgradePrompt() {
+        _uiState.update { it.copy(upgradePromptMessage = null) }
     }
 
     suspend fun suggestForField(fieldLabel: String, currentValue: String): List<String> {
