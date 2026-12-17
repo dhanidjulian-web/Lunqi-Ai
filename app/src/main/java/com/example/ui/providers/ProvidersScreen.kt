@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -652,11 +653,28 @@ fun ByokEditorSheetContent(
                 placeholder = { Text("sk-... (opsional untuk Ollama lokal)") },
                 leadingIcon = { Icon(Icons.Filled.Key, contentDescription = null) },
                 trailingIcon = {
-                    IconButton(onClick = { showKey = !showKey }) {
-                        Icon(
-                            imageVector = if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                            contentDescription = "Toggle API key visibility"
-                        )
+                    val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                clipboardManager.getText()?.text?.let { pasted ->
+                                    if (pasted.isNotBlank()) apiKey = pasted.trim()
+                                }
+                            },
+                            modifier = Modifier.testTag("paste_apikey_button")
+                        ) {
+                            Icon(
+                                imageVector = androidx.compose.material.icons.Icons.Filled.ContentPaste,
+                                contentDescription = "Paste API Key from Clipboard",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        IconButton(onClick = { showKey = !showKey }) {
+                            Icon(
+                                imageVector = if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = "Toggle API key visibility"
+                            )
+                        }
                     }
                 },
                 visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
