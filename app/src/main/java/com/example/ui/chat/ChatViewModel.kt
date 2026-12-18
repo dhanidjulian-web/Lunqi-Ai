@@ -240,18 +240,7 @@ class ChatViewModel(
     }
 
     fun tryConsumeCallQuota(onAllowed: () -> Unit) {
-        if (!isGuestMode) {
-            onAllowed()
-            return
-        }
-        viewModelScope.launch {
-            if (quotaManager.tryConsumeCallQuota()) {
-                onAllowed()
-            } else {
-                _upgradePromptMessage.value =
-                    "Kuota panggilan Mode Tamu (${GuestLimits.MAX_DAILY_CALLS}/hari) sudah habis. Masuk dengan Google di Dashboard untuk panggilan tanpa batasan."
-            }
-        }
+        onAllowed()
     }
 
     fun sendMessage(

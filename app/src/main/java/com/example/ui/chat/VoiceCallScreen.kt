@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,10 +34,12 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.Button
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -262,14 +266,14 @@ fun VoiceCallScreen(
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(150.dp)
+                        .height(130.dp)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (spokenTranscript.isNotBlank()) {
                             Text(
@@ -293,6 +297,62 @@ fun VoiceCallScreen(
                                 color = MaterialTheme.colorScheme.error
                             )
                         }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                val quickPrompts = listOf(
+                    "Halo sayang, kangen ya? ❤️",
+                    "Bagaimana agenda kita hari ini?",
+                    "Ceritakan sesuatu yang manis...",
+                    "Apa langkah kita selanjutnya?"
+                )
+                androidx.compose.foundation.lazy.LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(quickPrompts) { prompt ->
+                        androidx.compose.material3.FilterChip(
+                            selected = false,
+                            onClick = {
+                                viewModel.sendMessage(userText = prompt, speakReplyAutomatically = true)
+                            },
+                            label = { Text(prompt, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                var manualInputText by remember { mutableStateOf("") }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = manualInputText,
+                        onValueChange = { manualInputText = it },
+                        placeholder = { Text("Ketik pesan / sapaan...") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("voice_manual_input")
+                    )
+                    Button(
+                        onClick = {
+                            val t = manualInputText.trim()
+                            if (t.isNotBlank()) {
+                                manualInputText = ""
+                                viewModel.sendMessage(userText = t, speakReplyAutomatically = true)
+                            }
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.testTag("voice_manual_send_button")
+                    ) {
+                        Text("Kirim")
                     }
                 }
             }

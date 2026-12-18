@@ -896,3 +896,94 @@ fun CorePersonaPickerSheetContent(
     }
 }
 
+@Composable
+fun CharacterMemoryDialog(
+    personaName: String,
+    memorySummary: com.example.data.local.PersonaLongTermMemorySummary?,
+    onDismiss: () -> Unit,
+    onClearMemory: () -> Unit,
+    onExportTranscript: () -> Unit
+) {
+    if (memorySummary == null) return
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("character_memory_dialog"),
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Hub,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text("Memori Jangka Panjang · $personaName")
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Sistem ingatan persisten mencatat seluruh percakapan secara rapi agar karakter tetap konsisten dan mengenali konteks interaksi sebelumnya.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Statistik Ingatan:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Text("• Total Pesan Tercatat: ${memorySummary.totalMessages}", style = MaterialTheme.typography.bodySmall)
+                        Text("• Pesan Pengguna: ${memorySummary.userMessageCount} | Balasan Persona: ${memorySummary.modelMessageCount}", style = MaterialTheme.typography.bodySmall)
+                        Text("• Topik Utama: ${memorySummary.keyTopics.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Ringkasan Memori Kontekstual:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
+                        Text(memorySummary.memorySummaryText, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onExportTranscript,
+                    modifier = Modifier.testTag("export_memory_button")
+                ) {
+                    Text("Ekspor")
+                }
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("close_memory_button")
+                ) {
+                    Text("Tutup")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onClearMemory,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+            ) {
+                Text("Bersihkan Memori")
+            }
+        }
+    )
+}
+
+
