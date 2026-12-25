@@ -215,7 +215,7 @@ object MediaRoutingResolver {
                 fallbackAllowed = config.fallbackToGeminiOnExternalError
             )
         } else {
-            val geminiModel = if (session.isGuest) "gemini-3.8-flash-lite-tts" else "gemini-3.8-flash-tts"
+            val geminiModel = "gemini-2.5-flash"
             val note = if (config.voiceRouteMode == MediaRouteMode.EXTERNAL_BYOK && extProvider == null) {
                 "Provider eksternal belum ada — fallback ke Gemini TTS"
             } else {
@@ -277,7 +277,7 @@ object MediaRoutingResolver {
         } else {
             val wantPro = studioEngineOverrideId == "gemini_3_pro_image" ||
                 (config.imageUseProWhenGoogleSignedIn && !session.isGuest)
-            val modelId = if (wantPro && !session.isGuest) "gemini-3-pro-image" else "gemini-nano-banana-2.1"
+            val modelId = "gemini-2.5-flash"
             val lockedReason = if (wantPro && session.isGuest && config.respectGoogleAccountLimits) {
                 "Gemini 3 Pro Image butuh Akun Google (atau gunakan Nano Banana 2.1 / BYOK)."
             } else null

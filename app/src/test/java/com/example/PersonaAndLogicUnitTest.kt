@@ -366,7 +366,7 @@ class PersonaAndLogicUnitTest {
             name = "Gemini Built-in",
             baseUrl = "https://firebase.google.com",
             apiKey = "",
-            modelId = "gemini-4-hydrogen",
+            modelId = "gemini-2.5-flash",
             isBuiltInGemini = true
         )
         val providers = listOf(builtIn, extProvider)
@@ -377,11 +377,11 @@ class PersonaAndLogicUnitTest {
         val defaultCfg = MediaRoutingConfig()
         val guestVoice = MediaRoutingResolver.resolveVoiceRoute(defaultCfg, guest, GEMINI_PROVIDER_ID, providers)
         assertEquals(ResolvedEngineType.BUILTIN_GEMINI, guestVoice.engineType)
-        assertEquals("gemini-3.8-flash-lite-tts", guestVoice.effectiveModelId)
+        assertEquals("gemini-2.5-flash", guestVoice.effectiveModelId)
 
         val googleVoice = MediaRoutingResolver.resolveVoiceRoute(defaultCfg, googleAuthed, GEMINI_PROVIDER_ID, providers)
         assertEquals(ResolvedEngineType.BUILTIN_GEMINI, googleVoice.engineType)
-        assertEquals("gemini-3.8-flash-tts", googleVoice.effectiveModelId)
+        assertEquals("gemini-2.5-flash", googleVoice.effectiveModelId)
 
         val guestVideoLocked = MediaRoutingResolver.resolveVideoRoute(defaultCfg, guest, GEMINI_PROVIDER_ID, providers)
         assertFalse(guestVideoLocked.isAllowed)
@@ -420,8 +420,8 @@ class PersonaAndLogicUnitTest {
             imageRouteMode = MediaRouteMode.BUILTIN_GEMINI,
             imageUseProWhenGoogleSignedIn = true
         )
-        assertEquals("gemini-3-pro-image", MediaRoutingResolver.resolveImageRoute(proImgCfg, googleAuthed, GEMINI_PROVIDER_ID, providers).effectiveModelId)
-        assertEquals("gemini-nano-banana-2.1", MediaRoutingResolver.resolveImageRoute(proImgCfg, guest, GEMINI_PROVIDER_ID, providers).effectiveModelId)
+        assertEquals("gemini-2.5-flash", MediaRoutingResolver.resolveImageRoute(proImgCfg, googleAuthed, GEMINI_PROVIDER_ID, providers).effectiveModelId)
+        assertEquals("gemini-2.5-flash", MediaRoutingResolver.resolveImageRoute(proImgCfg, guest, GEMINI_PROVIDER_ID, providers).effectiveModelId)
     }
 }
 

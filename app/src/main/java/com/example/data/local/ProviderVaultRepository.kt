@@ -42,7 +42,7 @@ class ProviderVaultRepository(context: Context) {
             name = "Google Gemini (Built-in)",
             baseUrl = "Firebase AI Logic · App Check",
             apiKey = "",
-            modelId = "gemini-4-hydrogen",
+            modelId = "gemini-2.5-flash",
             temperature = 0.85f,
             isBuiltInGemini = true,
             lastTestStatus = "Active via Firebase App Check"

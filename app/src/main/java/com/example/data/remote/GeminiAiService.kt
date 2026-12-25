@@ -45,14 +45,14 @@ class GeminiAiService {
         private const val TTS_TIMEOUT_MS = 25_000L
         private const val IMAGE_TIMEOUT_MS = 60_000L
 
-        const val CHAT_MODEL = "gemini-4-hydrogen"
-        const val VISION_MODEL = "gemini-4-neon"
-        const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-        const val TTS_EXPRESSIVE_MODEL = "gemini-3.8-flash-tts"
-        const val TTS_LITE_MODEL = "gemini-3.8-flash-lite-tts"
-        const val IMAGE_MODEL = "gemini-nano-banana-2.1"
-        const val IMAGE_PRO_MODEL = "gemini-3-pro-image"
-        const val IMAGE_FALLBACK_MODEL = "gemini-3.1-flash-lite-image"
+        const val CHAT_MODEL = "gemini-2.5-flash"
+        const val VISION_MODEL = "gemini-2.5-flash"
+        const val FALLBACK_MODEL = "gemini-2.5-flash"
+        const val TTS_EXPRESSIVE_MODEL = "gemini-2.5-flash"
+        const val TTS_LITE_MODEL = "gemini-2.5-flash"
+        const val IMAGE_MODEL = "gemini-2.5-flash"
+        const val IMAGE_PRO_MODEL = "gemini-2.5-flash"
+        const val IMAGE_FALLBACK_MODEL = "gemini-2.5-flash"
 
         private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
         private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
