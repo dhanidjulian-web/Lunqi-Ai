@@ -4,15 +4,22 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaPlayer
+import android.media.MediaRecorder
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,6 +28,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import kotlin.coroutines.resume
+import kotlin.math.sqrt
 
 class WavAudioPlayer {
     private val _isPlaying = MutableStateFlow(false)
@@ -313,3 +321,73 @@ class SpeechInputController(
         onListeningChanged(false)
     }
 }
+
+class ContinuousAudioRecorder(
+    private val onAmplitudeChanged: (Float) -> Unit,
+    private val onRecordingStateChanged: (Boolean) -> Unit
+) {
+    private var audioRecord: AudioRecord? = null
+    private var recordingJob: Job? = null
+    private val scope = CoroutineScope(Dispatchers.IO)
+
+    fun start() {
+        if (audioRecord != null) return
+        val sampleRate = 16000
+        val channelConfig = AudioFormat.CHANNEL_IN_MONO
+        val audioFormat = AudioFormat.ENCODING_PCM_16BIT
+        val minBufSize = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat).coerceAtLeast(4096)
+
+        try {
+            val record = AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                sampleRate,
+                channelConfig,
+                audioFormat,
+                minBufSize
+            )
+            if (record.state == AudioRecord.STATE_INITIALIZED) {
+                record.startRecording()
+                audioRecord = record
+                onRecordingStateChanged(true)
+
+                recordingJob = scope.launch {
+                    val buffer = ByteArray(minBufSize)
+                    while (isActive && record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        val read = record.read(buffer, 0, buffer.size)
+                        if (read > 0) {
+                            var sum = 0.0
+                            val shorts = read / 2
+                            for (i in 0 until shorts) {
+                                val s = (buffer[i * 2].toInt() and 0xFF) or (buffer[i * 2 + 1].toInt() shl 8)
+                                val sample = s.toShort().toDouble()
+                                sum += sample * sample
+                            }
+                            val rms = if (shorts > 0) sqrt(sum / shorts) else 0.0
+                            val db = if (rms > 0) (20 * kotlin.math.log10(rms / 32767.0)).toFloat() else -60f
+                            val normalized = ((db + 60f) / 60f).coerceIn(0f, 1f)
+                            onAmplitudeChanged(normalized)
+                        }
+                        delay(50L)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("ContinuousAudio", "Failed to start AudioRecord", e)
+            stop()
+        }
+    }
+
+    fun stop() {
+        recordingJob?.cancel()
+        recordingJob = null
+        try {
+            audioRecord?.stop()
+            audioRecord?.release()
+        } catch (_: Exception) {
+        }
+        audioRecord = null
+        onRecordingStateChanged(false)
+        onAmplitudeChanged(0f)
+    }
+}
+

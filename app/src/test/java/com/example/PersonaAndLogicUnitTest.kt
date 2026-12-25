@@ -79,7 +79,7 @@ class PersonaAndLogicUnitTest {
     @Test
     fun `starter personas include full Character Spec metadata`() {
         val presets = StarterPersonas.presetsFor("test_uid")
-        assertEquals(4, presets.size)
+        assertEquals(8, presets.size)
         presets.forEach { persona ->
             assertTrue("${persona.name} missing appearanceSpec", persona.appearanceSpec.isNotBlank())
             assertTrue("${persona.name} missing speechQuirks", persona.speechQuirks.isNotBlank())
