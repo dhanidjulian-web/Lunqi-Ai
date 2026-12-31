@@ -42,11 +42,14 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explicit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Description
@@ -88,15 +91,18 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.SpeechInputController
+import com.example.data.local.ChatHistoryExporter
 import com.example.data.model.ChatMessage
 import com.example.data.model.ExternalProviderConfig
 import com.example.data.model.PersonaCategory
 import com.example.ui.components.AgeVerificationDialog
+import com.example.ui.components.AnimatedEmotionalBadge
 import com.example.ui.components.CharacterSpecSheet
 import com.example.ui.components.PersonaAvatar
 import com.example.ui.components.SuggestChipTray
 import com.example.ui.components.SuggestTogglePill
 import com.example.ui.components.UpgradeToDashboardDialog
+import com.example.ui.components.rememberCharacterEmotionalState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -110,6 +116,7 @@ fun ChatScreen(
     onStartVideoCall: () -> Unit,
     onOpenMediaStudio: () -> Unit = {},
     onEditPersona: () -> Unit = {},
+    onOpenGallery: () -> Unit = {},
     onOpenDashboard: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -202,6 +209,22 @@ fun ChatScreen(
                     attachedBitmap = bmp
                 } catch (e: Exception) {
                     voiceStatusHint = "Gagal memuat gambar: ${e.localizedMessage}"
+                }
+            }
+        }
+    }
+
+    val exportFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val exportText = viewModel.buildChatExportText()
+                val res = ChatHistoryExporter.writeExportToUri(context, uri, exportText)
+                res.onSuccess {
+                    voiceStatusHint = "Chat & memori berhasil diekspor ke file .txt!"
+                }.onFailure { err ->
+                    voiceStatusHint = "Gagal mengekspor: ${err.localizedMessage ?: "Error"}"
                 }
             }
         }
@@ -363,6 +386,44 @@ fun ChatScreen(
                             )
                             DropdownMenuItem(
                                 leadingIcon = {
+                                    Icon(Icons.Filled.Collections, contentDescription = null)
+                                },
+                                text = { Text("Galeri Karakter & State") },
+                                onClick = {
+                                    showProviderMenu = false
+                                    onOpenGallery()
+                                },
+                                modifier = Modifier.testTag("menu_open_character_gallery")
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Download, contentDescription = null)
+                                },
+                                text = { Text("Ekspor Chat & Memori (.txt)") },
+                                onClick = {
+                                    showProviderMenu = false
+                                    exportFileLauncher.launch(viewModel.suggestedExportFileName())
+                                },
+                                modifier = Modifier.testTag("menu_export_chat_txt")
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Share, contentDescription = null)
+                                },
+                                text = { Text("Bagikan Ringkasan Chat & Memori") },
+                                onClick = {
+                                    showProviderMenu = false
+                                    val text = viewModel.buildChatExportText()
+                                    val name = viewModel.suggestedExportFileName()
+                                    ChatHistoryExporter.shareExportText(context, name, text)
+                                        .onFailure { err ->
+                                            voiceStatusHint = "Gagal membagikan: ${err.localizedMessage ?: "Error"}"
+                                        }
+                                },
+                                modifier = Modifier.testTag("menu_share_chat_txt")
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = {
                                     Icon(Icons.Filled.Explicit, contentDescription = null)
                                 },
                                 text = {
@@ -497,8 +558,17 @@ fun ChatScreen(
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = MaterialTheme.colorScheme.primary
                                             )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            val emotionState = rememberCharacterEmotionalState(
+                                                personaName = activePersona.name,
+                                                isAudioPlaying = isAudioPlaying,
+                                                isSending = isSending,
+                                                isUnfiltered = safetyState.isEffectiveUnfilteredActive,
+                                                isNsfw = safetyState.isEffectiveNsfwActive
+                                            )
+                                            AnimatedEmotionalBadge(stateInfo = emotionState)
                                             if (activePersona.roleplayScenario.isNotBlank()) {
-                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Spacer(modifier = Modifier.height(6.dp))
                                                 Text(
                                                     text = activePersona.roleplayScenario,
                                                     style = MaterialTheme.typography.bodySmall,

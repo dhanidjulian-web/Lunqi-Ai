@@ -9,10 +9,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Hub
@@ -68,6 +70,8 @@ import com.example.ui.companions.CompanionsViewModel
 import com.example.ui.creator.CharacterCreatorScreen
 import com.example.ui.creator.CharacterCreatorViewModel
 import com.example.ui.dashboard.DashboardScreen
+import com.example.ui.gallery.CharacterGalleryScreen
+import com.example.ui.gallery.CharacterGalleryViewModel
 import com.example.ui.providers.ProvidersScreen
 import com.example.ui.providers.ProvidersViewModel
 import com.example.ui.studio.MediaStudioScreen
@@ -83,6 +87,7 @@ import kotlinx.coroutines.flow.callbackFlow
 
 object AppRoutes {
     const val COMPANIONS = "companions"
+    const val GALLERY = "gallery"
     const val CREATOR_TAB = "creator_tab"
     const val CREATOR_EDIT = "creator_edit?personaId={personaId}"
     const val PROVIDERS = "providers"
@@ -124,6 +129,13 @@ private val topLevelTabs = listOf(
         selectedIcon = Icons.Filled.Favorite,
         unselectedIcon = Icons.Outlined.FavoriteBorder,
         testTag = "nav_tab_companions"
+    ),
+    TopLevelTab(
+        route = AppRoutes.GALLERY,
+        label = "Gallery",
+        selectedIcon = Icons.Filled.Collections,
+        unselectedIcon = Icons.Outlined.Collections,
+        testTag = "nav_tab_gallery"
     ),
     TopLevelTab(
         route = AppRoutes.CREATOR_TAB,
@@ -190,6 +202,7 @@ private fun MainAppShell(session: AppSession) {
 
     val showChrome = currentRoute in setOf(
         AppRoutes.COMPANIONS,
+        AppRoutes.GALLERY,
         AppRoutes.CREATOR_TAB,
         AppRoutes.PROVIDERS,
         AppRoutes.DASHBOARD
@@ -344,6 +357,32 @@ private fun MainAppShell(session: AppSession) {
                                 navController.navigate(AppRoutes.mediaStudioRoute(personaId = pid))
                             },
                             onOpenDashboard = openDashboardFromAnywhere
+                        )
+                    }
+
+                    composable(AppRoutes.GALLERY) {
+                        val galleryVm: CharacterGalleryViewModel = viewModel(
+                            key = "gallery_$sessionId",
+                            factory = viewModelFactory {
+                                initializer {
+                                    CharacterGalleryViewModel(
+                                        appContext = appContext,
+                                        repository = companionRepository
+                                    )
+                                }
+                            }
+                        )
+                        CharacterGalleryScreen(
+                            viewModel = galleryVm,
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navigateTab(AppRoutes.COMPANIONS)
+                                }
+                            },
+                            onOpenChat = { id -> navController.navigate(AppRoutes.chatRoute(id)) },
+                            onOpenMediaStudio = {
+                                navController.navigate(AppRoutes.mediaStudioRoute())
+                            }
                         )
                     }
 
@@ -518,6 +557,9 @@ private fun MainAppShell(session: AppSession) {
                             },
                             onEditPersona = {
                                 navController.navigate(AppRoutes.editCreatorRoute(pid))
+                            },
+                            onOpenGallery = {
+                                navigateTab(AppRoutes.GALLERY)
                             },
                             onOpenDashboard = openDashboardFromAnywhere
                         )

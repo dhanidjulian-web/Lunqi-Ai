@@ -7,10 +7,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.WavAudioPlayer
 import com.example.data.local.AgeVerificationPolicy
+import com.example.data.local.ChatHistoryExporter
 import com.example.data.local.GuestLimits
 import com.example.data.local.GuestQuotaManager
 import com.example.data.local.GuestUsageSnapshot
 import com.example.data.local.MediaRoutingResolver
+import com.example.data.local.PersonaLongTermMemoryManager
 import com.example.data.local.ProviderVaultRepository
 import com.example.data.local.ResolvedEngineType
 import com.example.data.local.ResolvedMediaRoute
@@ -438,6 +440,25 @@ class ChatViewModel(
                 _transientError.value = err.localizedMessage ?: "Gagal menghapus obrolan."
             }
         }
+    }
+
+    fun suggestedExportFileName(): String {
+        val name = _persona.value?.name ?: "companion"
+        return ChatHistoryExporter.suggestFileName(name)
+    }
+
+    fun buildChatExportText(): String {
+        val activePersona = _persona.value
+        val currentMessages = (messagesState.value as? MessagesUiState.Success)?.messages.orEmpty()
+        val memorySummary = PersonaLongTermMemoryManager.synthesizeMemorySummary(
+            personaId = personaId,
+            messages = currentMessages
+        )
+        return ChatHistoryExporter.formatExportText(
+            persona = activePersona,
+            messages = currentMessages,
+            memorySummary = memorySummary
+        )
     }
 
     suspend fun suggestChatReplies(currentInput: String): List<String> {

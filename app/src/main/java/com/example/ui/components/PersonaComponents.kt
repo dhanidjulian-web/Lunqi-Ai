@@ -117,8 +117,124 @@ fun CategoryPill(
 data class EmotionalStateInfo(
     val emoji: String,
     val label: String,
-    val color: Color
+    val color: Color,
+    val pulseDurationMs: Int = 1000,
+    val maxScale: Float = 1.05f,
+    val description: String = ""
 )
+
+enum class CharacterEmotionalPreset(val info: EmotionalStateInfo) {
+    AFFECTIONATE(
+        EmotionalStateInfo(
+            emoji = "💖",
+            label = "Kasih Sayang Hangat",
+            color = Color(0xFFFF85B3),
+            pulseDurationMs = 1200,
+            maxScale = 1.05f,
+            description = "Lembut, hangat, dan penuh perhatian."
+        )
+    ),
+    SPEAKING(
+        EmotionalStateInfo(
+            emoji = "🗣️",
+            label = "Sedang Berbicara",
+            color = Color(0xFF64B5F6),
+            pulseDurationMs = 620,
+            maxScale = 1.07f,
+            description = "Animasi ritmis aktif saat TTS diputar."
+        )
+    ),
+    THINKING(
+        EmotionalStateInfo(
+            emoji = "💭",
+            label = "Sedang Berpikir...",
+            color = Color(0xFFBA68C8),
+            pulseDurationMs = 950,
+            maxScale = 1.04f,
+            description = "Tampil ketika AI menyusun balasan."
+        )
+    ),
+    PASSIONATE(
+        EmotionalStateInfo(
+            emoji = "✨",
+            label = "Ekspresif & Hangat",
+            color = Color(0xFFE91E63),
+            pulseDurationMs = 820,
+            maxScale = 1.06f,
+            description = "Energi emosional tinggi & ekspresif."
+        )
+    ),
+    SHY(
+        EmotionalStateInfo(
+            emoji = "🌸",
+            label = "Tersipu Malu",
+            color = Color(0xFFFFA6C9),
+            pulseDurationMs = 1400,
+            maxScale = 1.035f,
+            description = "Lembut dengan denyut perlahan."
+        )
+    ),
+    CONFIDENT(
+        EmotionalStateInfo(
+            emoji = "⚡",
+            label = "Tegas & Karismatik",
+            color = Color(0xFFFFB74D),
+            pulseDurationMs = 760,
+            maxScale = 1.06f,
+            description = "Fokus, kuat, dan penuh percaya diri."
+        )
+    ),
+    PLAYFUL(
+        EmotionalStateInfo(
+            emoji = "😊",
+            label = "Ceria & Manja",
+            color = Color(0xFFFF6E9C),
+            pulseDurationMs = 880,
+            maxScale = 1.06f,
+            description = "Ringan, ceria, dan interaktif."
+        )
+    ),
+    FOCUSED(
+        EmotionalStateInfo(
+            emoji = "🎯",
+            label = "Fokus & Strategis",
+            color = Color(0xFF26A69A),
+            pulseDurationMs = 1100,
+            maxScale = 1.03f,
+            description = "Analitis, tenang, dan terstruktur."
+        )
+    ),
+    SERENE(
+        EmotionalStateInfo(
+            emoji = "🌌",
+            label = "Tenang & Misterius",
+            color = Color(0xFFAB47BC),
+            pulseDurationMs = 1550,
+            maxScale = 1.035f,
+            description = "Nuansa puitis dan mendalam."
+        )
+    ),
+    ADULT_MODE(
+        EmotionalStateInfo(
+            emoji = "🔥",
+            label = "Mode 18+ / Unfiltered",
+            color = Color(0xFFFF5252),
+            pulseDurationMs = 720,
+            maxScale = 1.07f,
+            description = "Aktif saat mode dewasa terverifikasi dinyalakan."
+        )
+    ),
+    LOYAL(
+        EmotionalStateInfo(
+            emoji = "💫",
+            label = "Setia Menemani",
+            color = Color(0xFF5CE0A8),
+            pulseDurationMs = 1350,
+            maxScale = 1.04f,
+            description = "Status default tenang dan siap membantu."
+        )
+    )
+}
 
 @Composable
 fun rememberCharacterEmotionalState(
@@ -130,17 +246,17 @@ fun rememberCharacterEmotionalState(
 ): EmotionalStateInfo {
     return remember(personaName, isAudioPlaying, isSending, isUnfiltered, isNsfw) {
         when {
-            isNsfw || isUnfiltered -> EmotionalStateInfo("🔥", "Intim & Tanpa Sensor (18+)", Color(0xFFFF5252))
-            isAudioPlaying -> EmotionalStateInfo("🗣️", "Berbicara Mesra", Color(0xFF64B5F6))
-            isSending -> EmotionalStateInfo("💭", "Merangkai Kata Cinta...", Color(0xFFBA68C8))
-            personaName.contains("Keira", true) -> EmotionalStateInfo("💋", "Bergairah & Membara", Color(0xFFE91E63))
-            personaName.contains("Chloe", true) -> EmotionalStateInfo("🌸", "Tersipu-sipu Malu", Color(0xFFFF80AB))
-            personaName.contains("Valerie", true) -> EmotionalStateInfo("⚡", "Dominan & Mempesona", Color(0xFFFFB74D))
-            personaName.contains("Maya", true) -> EmotionalStateInfo("🥺", "Manja & Rindu Berat", Color(0xFFFF4081))
-            personaName.contains("Luna", true) -> EmotionalStateInfo("💖", "Kasih Sayang Hangat", Color(0xFFFF6F00))
-            personaName.contains("Aira", true) -> EmotionalStateInfo("✨", "Fokus & Bersemangat", Color(0xFF26A69A))
-            personaName.contains("Sora", true) -> EmotionalStateInfo("🌌", "Misterius & Hanyut", Color(0xFFAB47BC))
-            else -> EmotionalStateInfo("💫", "Setia Menemani", Color(0xFF5CE0A8))
+            isNsfw || isUnfiltered -> CharacterEmotionalPreset.ADULT_MODE.info
+            isAudioPlaying -> CharacterEmotionalPreset.SPEAKING.info
+            isSending -> CharacterEmotionalPreset.THINKING.info
+            personaName.contains("Keira", true) -> CharacterEmotionalPreset.PASSIONATE.info
+            personaName.contains("Chloe", true) -> CharacterEmotionalPreset.SHY.info
+            personaName.contains("Valerie", true) -> CharacterEmotionalPreset.CONFIDENT.info
+            personaName.contains("Maya", true) -> CharacterEmotionalPreset.PLAYFUL.info
+            personaName.contains("Luna", true) -> CharacterEmotionalPreset.AFFECTIONATE.info
+            personaName.contains("Aira", true) -> CharacterEmotionalPreset.FOCUSED.info
+            personaName.contains("Sora", true) -> CharacterEmotionalPreset.SERENE.info
+            else -> CharacterEmotionalPreset.LOYAL.info
         }
     }
 }
@@ -152,10 +268,10 @@ fun AnimatedEmotionalBadge(
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "emotion_pulse")
     val scale by infiniteTransition.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 1.05f,
+        initialValue = 0.96f,
+        targetValue = stateInfo.maxScale,
         animationSpec = infiniteRepeatable(
-            animation = tween(1000),
+            animation = tween(stateInfo.pulseDurationMs),
             repeatMode = RepeatMode.Reverse
         ),
         label = "scale"
@@ -181,4 +297,5 @@ fun AnimatedEmotionalBadge(
         }
     }
 }
+
 
