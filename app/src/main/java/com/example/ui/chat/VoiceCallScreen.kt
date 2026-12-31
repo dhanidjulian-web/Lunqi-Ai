@@ -271,6 +271,17 @@ fun VoiceCallScreen(
                     textAlign = TextAlign.Center
                 )
 
+                Spacer(modifier = Modifier.height(10.dp))
+
+                val emotionState = com.example.ui.components.rememberCharacterEmotionalState(
+                    personaName = persona?.name ?: "Companion",
+                    isAudioPlaying = isAudioPlaying,
+                    isSending = isSending,
+                    isUnfiltered = safetyState.isEffectiveUnfilteredActive,
+                    isNsfw = safetyState.isEffectiveNsfwActive
+                )
+                com.example.ui.components.AnimatedEmotionalBadge(stateInfo = emotionState)
+
                 Spacer(modifier = Modifier.height(20.dp))
 
                 // Live Captions Card
