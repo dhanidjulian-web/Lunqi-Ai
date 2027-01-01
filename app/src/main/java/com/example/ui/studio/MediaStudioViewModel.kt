@@ -682,7 +682,8 @@ class MediaStudioViewModel(
                             config = voiceRoute.provider,
                             text = text,
                             voice = extVoice,
-                            modelOverride = voiceRoute.effectiveModelId
+                            modelOverride = voiceRoute.effectiveModelId,
+                            voiceStyle = style
                         )
                     } catch (extErr: Exception) {
                         if (!voiceRoute.fallbackAllowed) throw extErr

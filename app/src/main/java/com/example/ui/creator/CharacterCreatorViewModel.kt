@@ -439,7 +439,8 @@ class CharacterCreatorViewModel(
                             config = route.provider,
                             text = sampleText,
                             voice = extVoice,
-                            modelOverride = route.effectiveModelId
+                            modelOverride = route.effectiveModelId,
+                            voiceStyle = f.voiceStyle
                         )
                     } catch (extErr: Exception) {
                         if (!route.fallbackAllowed) throw extErr

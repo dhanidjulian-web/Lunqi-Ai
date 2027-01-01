@@ -60,7 +60,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.audio.ContinuousAudioRecorder
 import com.example.audio.SpeechInputController
 import com.example.data.local.ResolvedEngineType
 import com.example.ui.components.PersonaAvatar
@@ -94,14 +93,6 @@ fun VoiceCallScreen(
         }
     }
 
-    var audioAmplitude by remember { mutableStateOf(0f) }
-    val audioRecorder = remember(context) {
-        ContinuousAudioRecorder(
-            onAmplitudeChanged = { audioAmplitude = it },
-            onRecordingStateChanged = { active -> isListening = active }
-        )
-    }
-
     val speechController = remember(context) {
         SpeechInputController(
             context = context,
@@ -120,7 +111,6 @@ fun VoiceCallScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            audioRecorder.stop()
             speechController.stop()
             viewModel.stopAudio()
         }
@@ -130,10 +120,11 @@ fun VoiceCallScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            audioRecorder.start()
             try {
                 speechController.startListening()
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                voiceStatus = e.localizedMessage ?: "Gagal memulai mikrofon."
+            }
         } else {
             voiceStatus = "Izin mikrofon diperlukan untuk Voice Chat."
         }
@@ -407,7 +398,6 @@ fun VoiceCallScreen(
                     onClick = {
                         voiceStatus = null
                         if (isListening) {
-                            audioRecorder.stop()
                             speechController.stop()
                         } else {
                             viewModel.stopAudio()
@@ -416,10 +406,11 @@ fun VoiceCallScreen(
                                 Manifest.permission.RECORD_AUDIO
                             ) == PackageManager.PERMISSION_GRANTED
                             if (granted) {
-                                audioRecorder.start()
                                 try {
                                     speechController.startListening()
-                                } catch (_: Exception) {}
+                                } catch (e: Exception) {
+                                    voiceStatus = e.localizedMessage ?: "Gagal memulai mikrofon."
+                                }
                             } else {
                                 micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             }

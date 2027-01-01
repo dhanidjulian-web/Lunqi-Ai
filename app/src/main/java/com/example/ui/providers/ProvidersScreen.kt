@@ -207,7 +207,7 @@ fun ProvidersScreen(
                             tint = MaterialTheme.colorScheme.secondary
                         )
                         Text(
-                            text = "Seluruh API Key BYOK dienkripsi lokal menggunakan Android Keystore AES-256-GCM. Endpoint yang disimpan juga dapat diarahkan ke modul Voice (/audio/speech), Image (/images/generations), dan Video (/videos/generations) lewat Dashboard atau Media Studio.",
+                            text = "API Key BYOK dienkripsi lokal dengan Android Keystore AES-256-GCM. Tes Chat hanya memvalidasi /models dan /chat/completions; Voice, Image, dan Video perlu endpoint/model yang mendukung masing-masing fitur. Model untuk Video Call juga harus mendukung input gambar/vision.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )

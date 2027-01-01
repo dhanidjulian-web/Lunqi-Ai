@@ -268,7 +268,11 @@ class GeminiAiService {
         val primaryModel = createTtsModel(primaryTtsName, voiceName)
         val fallbackModel = createTtsModel(TTS_LITE_MODEL, voiceName)
 
-        val styleDirection = voiceStyle.ifBlank { "warm, natural, and expressive" }
+        val styleDirection = buildString {
+            append(voiceStyle.ifBlank { "warm, natural, and expressive" })
+            append(". Speak like a real person in a relaxed conversation: use natural pacing, ")
+            append("gentle pauses, clear pronunciation, and expressive but unforced intonation.")
+        }
         val prompt = content {
             text(
                 text = sanitizedText,
