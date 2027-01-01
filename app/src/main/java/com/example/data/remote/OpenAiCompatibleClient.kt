@@ -508,7 +508,8 @@ class OpenAiCompatibleClient {
         config: ExternalProviderConfig,
         text: String,
         voice: String = "nova",
-        modelOverride: String = "tts-1"
+        modelOverride: String = "tts-1",
+        voiceStyle: String = ""
     ): ByteArray = withContext(Dispatchers.IO) {
         val base = normalizeBaseUrl(config.baseUrl)
         val cleanText = text
@@ -524,6 +525,9 @@ class OpenAiCompatibleClient {
             put("input", cleanText)
             put("voice", voice.ifBlank { "nova" })
             put("response_format", "wav")
+            if (modelOverride.contains("gpt-4o-mini-tts", ignoreCase = true)) {
+                put("instructions", buildNaturalVoiceInstructions(voiceStyle))
+            }
         }
 
         val reqBuilder = Request.Builder()
@@ -641,6 +645,17 @@ class OpenAiCompatibleClient {
             emptyList()
         }
     }
+
+    internal fun buildNaturalVoiceInstructions(voiceStyle: String): String =
+        buildString {
+            append("Speak in a natural, warm, human conversational voice with clear diction, ")
+            append("gentle pacing, varied intonation, and short natural pauses. Avoid sounding robotic.")
+            voiceStyle.trim().take(200).takeIf { it.isNotBlank() }?.let {
+                append(" Match this voice style: ")
+                append(it)
+                append('.')
+            }
+        }
 
     private fun parseStreamDelta(dataJson: String): String? {
         return try {

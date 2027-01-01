@@ -240,6 +240,16 @@ class PersonaAndLogicUnitTest {
     }
 
     @Test
+    fun `natural speech instructions retain persona style and human pacing`() {
+        val instructions = OpenAiCompatibleClient()
+            .buildNaturalVoiceInstructions("warm, calm, and friendly")
+
+        assertTrue(instructions.contains("human conversational voice"))
+        assertTrue(instructions.contains("gentle pacing"))
+        assertTrue(instructions.contains("warm, calm, and friendly"))
+    }
+
+    @Test
     fun `validateByokInputs enforces cloud API key, allows local Ollama, and warns on non-TLS remote`() {
         val client = OpenAiCompatibleClient()
 

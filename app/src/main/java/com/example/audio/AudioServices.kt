@@ -2,6 +2,8 @@ package com.example.audio
 
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -12,6 +14,8 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -23,12 +27,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.sqrt
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 class WavAudioPlayer {
     private val _isPlaying = MutableStateFlow(false)
@@ -320,6 +328,84 @@ class SpeechInputController(
         recognizer = null
         onListeningChanged(false)
     }
+}
+
+suspend fun speakNaturally(context: Context, text: String) = suspendCancellableCoroutine<Unit> { continuation ->
+    val finished = AtomicBoolean(false)
+    val engineRef = AtomicReference<TextToSpeech?>()
+    val utteranceId = UUID.randomUUID().toString()
+
+    fun finish(error: Throwable? = null) {
+        if (finished.compareAndSet(false, true)) {
+            engineRef.getAndSet(null)?.shutdown()
+            if (continuation.isActive) {
+                if (error == null) continuation.resume(Unit) else continuation.resumeWithException(error)
+            }
+        }
+    }
+
+    continuation.invokeOnCancellation {
+        finished.set(true)
+        engineRef.getAndSet(null)?.apply {
+            stop()
+            shutdown()
+        }
+    }
+
+    val engine = TextToSpeech(context.applicationContext) { status ->
+        Handler(Looper.getMainLooper()).post {
+            if (finished.get()) return@post
+            val tts = engineRef.get() ?: return@post
+            if (status != TextToSpeech.SUCCESS) {
+                finish(IllegalStateException("Android Text-to-Speech tidak berhasil diinisialisasi."))
+                return@post
+            }
+
+            try {
+                val languageResult = tts.setLanguage(Locale.forLanguageTag("id-ID"))
+                if (languageResult == TextToSpeech.LANG_MISSING_DATA ||
+                    languageResult == TextToSpeech.LANG_NOT_SUPPORTED
+                ) {
+                    tts.setLanguage(Locale.getDefault())
+                }
+                tts.setSpeechRate(0.94f)
+                tts.setPitch(0.98f)
+                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(id: String?) = Unit
+                    override fun onDone(id: String?) {
+                        if (id == utteranceId) finish()
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(id: String?) {
+                        if (id == utteranceId) {
+                            finish(IllegalStateException("Android Text-to-Speech gagal memutar suara."))
+                        }
+                    }
+
+                    override fun onError(id: String?, errorCode: Int) {
+                        if (id == utteranceId) {
+                            finish(IllegalStateException("Android Text-to-Speech gagal memutar suara ($errorCode)."))
+                        }
+                    }
+                })
+                val result = tts.speak(
+                    text.replace(Regex("[*_`#~]"), "")
+                        .replace(Regex("\\s+"), " ")
+                        .trim(),
+                    TextToSpeech.QUEUE_FLUSH,
+                    null,
+                    utteranceId
+                )
+                if (result == TextToSpeech.ERROR) {
+                    finish(IllegalStateException("Android Text-to-Speech menolak teks."))
+                }
+            } catch (e: Exception) {
+                finish(e)
+            }
+        }
+    }
+    engineRef.set(engine)
 }
 
 class ContinuousAudioRecorder(

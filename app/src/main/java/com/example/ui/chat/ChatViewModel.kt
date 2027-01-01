@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.WavAudioPlayer
+import com.example.audio.speakNaturally
 import com.example.data.local.AgeVerificationPolicy
 import com.example.data.local.ChatHistoryExporter
 import com.example.data.local.GuestLimits
@@ -159,6 +160,7 @@ class ChatViewModel(
 
     private val _speakingMessageId = MutableStateFlow<String?>(null)
     val speakingMessageId: StateFlow<String?> = _speakingMessageId.asStateFlow()
+    private var speechJob: kotlinx.coroutines.Job? = null
 
     val isAudioPlaying: StateFlow<Boolean> = audioPlayer.isPlaying
 
@@ -237,6 +239,8 @@ class ChatViewModel(
     }
 
     fun stopAudio() {
+        speechJob?.cancel()
+        speechJob = null
         audioPlayer.stop()
         _speakingMessageId.value = null
     }
@@ -354,7 +358,12 @@ class ChatViewModel(
             } catch (e: Exception) {
                 Log.e(TAG, "Chat turn failed", e)
                 _streamingReply.value = null
-                _transientError.value = e.localizedMessage ?: "Gagal menghasilkan balasan."
+                val detail = e.localizedMessage ?: "Gagal menghasilkan balasan."
+                _transientError.value = if (imageBitmap != null && !activeProvider.isBuiltInGemini) {
+                    "$detail Pastikan model BYOK mendukung input gambar/vision."
+                } else {
+                    detail
+                }
             } finally {
                 _isSending.value = false
             }
@@ -365,7 +374,9 @@ class ChatViewModel(
         val activePersona = _persona.value ?: return
         if (text.isBlank()) return
 
-        if (_speakingMessageId.value == messageId && audioPlayer.isPlaying.value) {
+        if (_speakingMessageId.value == messageId &&
+            (_isSynthesizingAudio.value || audioPlayer.isPlaying.value)
+        ) {
             stopAudio()
             return
         }
@@ -378,7 +389,9 @@ class ChatViewModel(
             providers = providers.value
         )
 
-        viewModelScope.launch {
+        speechJob?.cancel()
+        audioPlayer.stop()
+        speechJob = viewModelScope.launch {
             _isSynthesizingAudio.value = true
             _speakingMessageId.value = messageId
             try {
@@ -395,7 +408,8 @@ class ChatViewModel(
                             config = route.provider,
                             text = text,
                             voice = extVoice,
-                            modelOverride = route.effectiveModelId
+                            modelOverride = route.effectiveModelId,
+                            voiceStyle = activePersona.voiceStyle
                         )
                     } catch (extErr: Exception) {
                         if (!route.fallbackAllowed) throw extErr
@@ -421,8 +435,22 @@ class ChatViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "TTS failed", e)
-                _transientError.value = "Suara TTS gagal: ${e.localizedMessage ?: "Error"}"
+                val context = appContext
+                if (context == null) {
+                    Log.e(TAG, "TTS failed and no Android context is available for fallback", e)
+                    _transientError.value = "Suara TTS gagal: ${e.localizedMessage ?: "Error"}"
+                } else {
+                    Log.w(TAG, "Cloud TTS unavailable; using Android speech engine", e)
+                    try {
+                        speakNaturally(context, text)
+                    } catch (fallbackError: CancellationException) {
+                        throw fallbackError
+                    } catch (fallbackError: Exception) {
+                        Log.e(TAG, "Android speech fallback failed", fallbackError)
+                        _transientError.value =
+                            "Suara TTS gagal: ${fallbackError.localizedMessage ?: "Error"}"
+                    }
+                }
             } finally {
                 _isSynthesizingAudio.value = false
                 if (!audioPlayer.isPlaying.value) {

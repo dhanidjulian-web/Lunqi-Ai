@@ -1,10 +1,14 @@
 package com.example.ui.chat
 
 import android.Manifest
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -97,6 +101,7 @@ fun VideoCallScreen(
     }
     var useFrontCamera by remember { mutableStateOf(true) }
     var isCameraEnabled by remember { mutableStateOf(true) }
+    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var isListening by remember { mutableStateOf(false) }
     var callSeconds by remember { mutableIntStateOf(0) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
@@ -164,19 +169,25 @@ fun VideoCallScreen(
                     val preview = Preview.Builder().build().also {
                         it.surfaceProvider = previewView.surfaceProvider
                     }
+                    val capture = ImageCapture.Builder()
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                        .build()
                     val selector = if (useFrontCamera) {
                         CameraSelector.DEFAULT_FRONT_CAMERA
                     } else {
                         CameraSelector.DEFAULT_BACK_CAMERA
                     }
                     provider.unbindAll()
-                    provider.bindToLifecycle(lifecycleOwner, selector, preview)
-                } catch (_: Exception) {
-                    // Gracefully degrade on devices/emulators without camera
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                    imageCapture = capture
+                } catch (e: Exception) {
+                    imageCapture = null
+                    statusNotice = e.localizedMessage ?: "Kamera tidak dapat dimulai."
                 }
             }, ContextCompat.getMainExecutor(context))
         }
         onDispose {
+            imageCapture = null
             try {
                 cameraProvider?.unbindAll()
             } catch (_: Exception) {
@@ -416,26 +427,64 @@ fun VideoCallScreen(
                             )
                         }
 
-                        // Snap camera frame & analyze with gemini-4-neon
+                        // Capture a frame for the configured chat model's vision endpoint.
                         IconButton(
                             onClick = {
-                                val bmp = previewView.bitmap
-                                if (bmp != null) {
-                                    viewModel.sendMessage(
-                                        userText = "Lihat aku lewat video call ini sekarang! Beri komentar hangat dan natural.",
-                                        imageBitmap = bmp,
-                                        attachmentLabel = "Video call snapshot",
-                                        speakReplyAutomatically = true
-                                    )
-                                } else {
-                                    statusNotice = "Kamera belum siap untuk mengambil frame."
+                                val capture = imageCapture
+                                if (capture == null) {
+                                    statusNotice = "Kamera belum siap. Coba aktifkan kamera lagi."
+                                    return@IconButton
                                 }
+                                statusNotice = null
+                                val frameFile = try {
+                                    File.createTempFile("luna_video_frame_", ".jpg", context.cacheDir)
+                                } catch (e: Exception) {
+                                    statusNotice = e.localizedMessage ?: "Gagal menyiapkan penyimpanan frame."
+                                    return@IconButton
+                                }
+                                val output = ImageCapture.OutputFileOptions.Builder(frameFile).build()
+                                capture.takePicture(
+                                    output,
+                                    ContextCompat.getMainExecutor(context),
+                                    object : ImageCapture.OnImageSavedCallback {
+                                        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                                            val bitmap: Bitmap? = try {
+                                                BitmapFactory.decodeFile(
+                                                    frameFile.absolutePath,
+                                                    BitmapFactory.Options().apply { inSampleSize = 2 }
+                                                )
+                                            } catch (e: Exception) {
+                                                statusNotice = e.localizedMessage ?: "Gagal membaca frame kamera."
+                                                null
+                                            } finally {
+                                                frameFile.delete()
+                                            }
+                                            if (bitmap == null) {
+                                                statusNotice = "Frame kamera kosong atau tidak dapat dibaca."
+                                            } else {
+                                                viewModel.sendMessage(
+                                                    userText = "Lihat aku lewat video call ini sekarang! Beri komentar hangat dan natural.",
+                                                    imageBitmap = bitmap,
+                                                    attachmentLabel = "Video call snapshot",
+                                                    speakReplyAutomatically = true
+                                                )
+                                            }
+                                        }
+
+                                        override fun onError(exception: ImageCaptureException) {
+                                            frameFile.delete()
+                                            statusNotice = exception.localizedMessage
+                                                ?: "Gagal mengambil gambar dari kamera."
+                                        }
+                                    }
+                                )
                             },
+                            enabled = isCameraEnabled && imageCapture != null,
                             modifier = Modifier.testTag("video_call_vision_snap_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.PhotoCamera,
-                                contentDescription = "Share live camera frame with Gemini Vision",
+                                contentDescription = "Share camera frame with the active AI model",
                                 tint = MaterialTheme.colorScheme.tertiary
                             )
                         }
