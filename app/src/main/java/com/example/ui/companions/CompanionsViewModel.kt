@@ -201,14 +201,6 @@ class CompanionsViewModel(
 
     fun importCorePersonaToLibrary(entry: CorePersonaEntry, onImported: (String) -> Unit = {}) {
         viewModelScope.launch {
-            if (isGuestMode) {
-                val customCount = repository.countCustomPersonas()
-                if (customCount >= GuestLimits.MAX_CUSTOM_PERSONAS) {
-                    _upgradePromptMessage.value =
-                        "Batas impor/simpan kustom Mode Tamu (${GuestLimits.MAX_CUSTOM_PERSONAS} slot) tercapai. Anda tetap bisa Chat langsung, atau Masuk Google di Dashboard untuk simpan tanpa batas."
-                    return@launch
-                }
-            }
             val copyToSave = entry.persona.copy(
                 id = "",
                 presetKey = null

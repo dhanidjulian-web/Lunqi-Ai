@@ -111,9 +111,27 @@ data class ChatMessage(
     val text: String = "",
     val hasAttachment: Boolean = false,
     val attachmentSummary: String? = null,
-    val providerLabel: String = "Gemini 4 Hydrogen",
+    val providerLabel: String = "Gemini 2.5 Flash",
     @ServerTimestamp val createdAt: Timestamp? = null
 )
+
+enum class ProviderRole(
+    val displayName: String,
+    val shortLabel: String,
+    val defaultModelHint: String
+) {
+    CHAT("Chat & Obrolan", "Chat", "gpt-4o-mini"),
+    THINKING("Thinking / Reasoning", "Thinking", "deepseek-reasoner"),
+    FLASH("Flash / Cepat", "Flash", "gemini-2.5-flash"),
+    IMAGE("Gambar / Image", "Image", "gpt-image-1"),
+    VIDEO("Video", "Video", "sora-2"),
+    TTS("Suara / TTS", "TTS", "gpt-4o-mini-tts");
+
+    companion object {
+        fun fromRaw(raw: String?): ProviderRole =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: CHAT
+    }
+}
 
 data class ExternalProviderConfig(
     val id: String,
@@ -124,13 +142,18 @@ data class ExternalProviderConfig(
     val temperature: Float = 0.8f,
     val isBuiltInGemini: Boolean = false,
     val lastTestStatus: String? = null,
-    val lastLatencyMs: Long? = null
-)
+    val lastLatencyMs: Long? = null,
+    val role: String = ProviderRole.CHAT.name,
+    val note: String = ""
+) {
+    fun roleEnum(): ProviderRole = ProviderRole.fromRaw(role)
+}
 
 data class ProviderPreset(
     val label: String,
     val baseUrl: String,
-    val suggestedModel: String
+    val suggestedModel: String,
+    val defaultRole: ProviderRole = ProviderRole.CHAT
 )
 
 data class VoiceOption(
@@ -178,12 +201,17 @@ object PersonaAssets {
     )
 
     val providerPresets = listOf(
-        ProviderPreset("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
-        ProviderPreset("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
-        ProviderPreset("OpenRouter", "https://openrouter.ai/api/v1", "google/gemini-2.5-flash"),
-        ProviderPreset("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
-        ProviderPreset("Together AI", "https://api.together.xyz/v1", "meta-llama/Llama-3.3-70B-Instruct-Turbo"),
-        ProviderPreset("Local Ollama", "http://10.0.2.2:11434/v1", "llama3.2")
+        ProviderPreset("OpenAI Chat", "https://api.openai.com/v1", "gpt-4o-mini", ProviderRole.CHAT),
+        ProviderPreset("OpenAI TTS", "https://api.openai.com/v1", "gpt-4o-mini-tts", ProviderRole.TTS),
+        ProviderPreset("OpenAI Image", "https://api.openai.com/v1", "gpt-image-1", ProviderRole.IMAGE),
+        ProviderPreset("OpenAI Video", "https://api.openai.com/v1", "sora-2", ProviderRole.VIDEO),
+        ProviderPreset("OpenRouter Flash", "https://openrouter.ai/api/v1", "google/gemini-2.5-flash", ProviderRole.FLASH),
+        ProviderPreset("OpenRouter Thinking", "https://openrouter.ai/api/v1", "deepseek/deepseek-r1", ProviderRole.THINKING),
+        ProviderPreset("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", ProviderRole.FLASH),
+        ProviderPreset("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", ProviderRole.CHAT),
+        ProviderPreset("DeepSeek R1", "https://api.deepseek.com/v1", "deepseek-reasoner", ProviderRole.THINKING),
+        ProviderPreset("Together AI", "https://api.together.xyz/v1", "meta-llama/Llama-3.3-70B-Instruct-Turbo", ProviderRole.CHAT),
+        ProviderPreset("Local Ollama", "http://10.0.2.2:11434/v1", "llama3.2", ProviderRole.CHAT)
     )
 }
 

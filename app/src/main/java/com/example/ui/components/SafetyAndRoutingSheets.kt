@@ -582,7 +582,7 @@ fun MediaRoutingConfigCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Terapkan batasan kuota Mode Tamu saat belum login Google",
+                    text = "Batasi fitur opsional saat konektor cloud belum aktif (nonaktif default)",
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.weight(1f)
                 )

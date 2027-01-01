@@ -77,6 +77,7 @@ import com.example.data.model.ExternalProviderConfig
 import com.example.data.model.GEMINI_PROVIDER_ID
 import com.example.data.repository.AppSession
 import com.example.data.repository.CompanionRepository
+import com.example.ui.auth.onGitHubSignInClicked
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.auth.signOut
 import com.example.ui.components.AgeVerificationDialog
@@ -177,7 +178,27 @@ fun DashboardScreen(
                         scope = scope,
                         onAuthSuccess = {
                             isSigningIn = false
-                            snackbarMessage = "Berhasil masuk dengan Google! Seluruh fitur tanpa batasan kini aktif."
+                            snackbarMessage = "Konektor Google terhubung untuk sinkronisasi Cloud."
+                        },
+                        onAuthError = { msg ->
+                            isSigningIn = false
+                            errorText = msg
+                        },
+                        onAuthCancelled = {
+                            isSigningIn = false
+                        }
+                    )
+                }
+            },
+            onGitHubSignIn = {
+                if (!isSigningIn) {
+                    isSigningIn = true
+                    errorText = null
+                    onGitHubSignInClicked(
+                        context = context,
+                        onAuthSuccess = {
+                            isSigningIn = false
+                            snackbarMessage = "Konektor GitHub terhubung untuk sinkronisasi Cloud."
                         },
                         onAuthError = { msg ->
                             isSigningIn = false
@@ -191,7 +212,7 @@ fun DashboardScreen(
             },
             onSignOut = {
                 signOut(credentialManager, scope) {
-                    snackbarMessage = "Keluar dari Google. Aplikasi kembali ke Mode Tamu (lokal)."
+                    snackbarMessage = "Konektor cloud diputus. Aplikasi tetap berjalan penuh secara lokal."
                 }
             },
             onSyncGuestToCloud = {
@@ -279,6 +300,7 @@ fun DashboardContent(
     onOpenProviders: () -> Unit,
     onOpenMediaStudio: () -> Unit,
     modifier: Modifier = Modifier,
+    onGitHubSignIn: () -> Unit = {},
     onVerifyAdultAge: suspend (Int, Int, Int, Boolean) -> AgeVerificationPolicy.ValidationResult = { y, m, d, c ->
         AgeVerificationPolicy.validateBirthDate(y, m, d, c)
     },
@@ -341,15 +363,15 @@ fun DashboardContent(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = if (isGuest) Icons.Filled.PersonOutline else Icons.Filled.AllInclusive,
+                                imageVector = Icons.Filled.AllInclusive,
                                 contentDescription = null,
-                                tint = if (isGuest) MaterialTheme.colorScheme.onTertiaryContainer else Color(0xFFA6F4C5),
+                                tint = Color(0xFFA6F4C5),
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = if (isGuest) "Mode Tamu · Terbatas" else "Tanpa Batasan",
+                                text = if (isGuest) "Lokal · Tanpa Batasan" else "Cloud · Terhubung",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (isGuest) MaterialTheme.colorScheme.onTertiaryContainer else Color(0xFFA6F4C5)
+                                color = Color(0xFFA6F4C5)
                             )
                         }
                     }
@@ -357,9 +379,9 @@ fun DashboardContent(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = if (isGuest) {
-                        "Gunakan aplikasi langsung secara lokal tanpa login, atau masuk dengan Google di sini untuk membuka akses penuh & sinkronisasi Cloud."
+                        "Semua fitur aktif penuh tanpa batas di perangkat lokal. Login Google atau GitHub bersifat opsional hanya sebagai konektor sinkronisasi Cloud."
                     } else {
-                        "Akun Google terhubung. Seluruh batas harian dibuka dan karakter tersinkronisasi aman di Cloud Firestore."
+                        "Konektor Cloud terhubung. Seluruh karakter tersinkronisasi aman di Cloud Firestore."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -417,13 +439,13 @@ fun DashboardContent(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = authSession?.displayName?.takeIf { it.isNotBlank() }
-                                    ?: if (isGuest) "Belum Login Google" else "Akun Google Terhubung",
+                                    ?: if (isGuest) "Konektor Akun (Opsional)" else "Konektor Cloud Terhubung",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 text = authSession?.email?.takeIf { it.isNotBlank() }
-                                    ?: "Mode Tamu · Penyimpanan SQLite Lokal",
+                                    ?: "Mode Lokal Aktif · Tidak wajib login",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -448,34 +470,58 @@ fun DashboardContent(
                     }
 
                     if (isGuest) {
-                        Button(
-                            onClick = onGoogleSignIn,
-                            enabled = !snapshot.isSigningIn,
-                            shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp)
-                                .testTag("dashboard_google_sign_in_button")
-                        ) {
-                            if (snapshot.isSigningIn) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                            } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onGoogleSignIn,
+                                enabled = !snapshot.isSigningIn,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("dashboard_google_sign_in_button")
+                            ) {
+                                if (snapshot.isSigningIn) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Login,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Hubungkan Google (Opsional)")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onGitHubSignIn,
+                                enabled = !snapshot.isSigningIn,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("dashboard_github_sign_in_button")
+                            ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Login,
+                                    imageVector = Icons.Filled.Hub,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Masuk dengan Google · Buka Tanpa Batasan")
+                                Text("Hubungkan GitHub (OAuth Custom Tabs)")
                             }
+                            Text(
+                                text = "Router token/saldo seperti Aivoke, Decoder AI, ATM Router, Ollama, atau server Docker self-hosted dihubungkan lewat API Key & Base URL di tab Providers (terenkripsi Android Keystore).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -531,7 +577,7 @@ fun DashboardContent(
         // Quota & Access Status
         item {
             Text(
-                text = if (isGuest) "Kuota Mode Tamu (Harian & Lokal)" else "Status Akses Penuh (Tanpa Batasan)",
+                text = "Statistik Penggunaan (Semua Fitur Terbuka)",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.primary
             )
@@ -543,41 +589,40 @@ fun DashboardContent(
                     icon = Icons.AutoMirrored.Filled.Chat,
                     title = "Pesan Chat AI",
                     used = snapshot.usage.messagesSentToday,
-                    max = if (isGuest) GuestLimits.MAX_DAILY_MESSAGES else null,
-                    unlimitedLabel = "Tanpa Batasan Pesan Harian",
+                    max = null,
+                    unlimitedLabel = "${snapshot.usage.messagesSentToday} pesan hari ini · Tanpa batasan",
                     onClick = onOpenCompanions
                 )
                 QuotaStatRow(
                     icon = Icons.Filled.AutoAwesome,
                     title = "Karakter Kustom",
                     used = snapshot.customPersonaCount,
-                    max = if (isGuest) GuestLimits.MAX_CUSTOM_PERSONAS else null,
-                    unlimitedLabel = "Karakter Kustom Tanpa Batasan (Cloud)",
+                    max = null,
+                    unlimitedLabel = "${snapshot.customPersonaCount} karakter tersimpan · Tanpa batasan",
                     onClick = onOpenCreator
                 )
                 QuotaStatRow(
                     icon = Icons.Filled.Call,
                     title = "Panggilan Voice & Video Live",
                     used = snapshot.usage.callsStartedToday,
-                    max = if (isGuest) GuestLimits.MAX_DAILY_CALLS else null,
-                    unlimitedLabel = "Panggilan Suara & Video Tanpa Batasan",
+                    max = null,
+                    unlimitedLabel = "${snapshot.usage.callsStartedToday} panggilan hari ini · Tanpa batasan",
                     onClick = onOpenCompanions
                 )
                 QuotaStatRow(
                     icon = Icons.Filled.Movie,
                     title = "Persona Studio (Foto & Video Reel)",
                     used = snapshot.usage.studioImagesToday,
-                    max = if (isGuest) GuestLimits.MAX_DAILY_STUDIO_IMAGES else null,
-                    unlimitedLabel = "Foto AI & Ekspor Video .MP4 Aktif",
-                    lockedFeatureHint = if (isGuest) "Ekspor Video .MP4 terkunci di Mode Tamu" else null,
+                    max = null,
+                    unlimitedLabel = "${snapshot.usage.studioImagesToday} foto hari ini · Ekspor .MP4 aktif",
                     onClick = onOpenMediaStudio
                 )
                 QuotaStatRow(
                     icon = Icons.Filled.Hub,
                     title = "Endpoint OpenAI-Compatible",
                     used = snapshot.externalProviderCount,
-                    max = if (isGuest) GuestLimits.MAX_EXTERNAL_PROVIDERS else null,
-                    unlimitedLabel = "Multi-Endpoint Provider Tanpa Batasan",
+                    max = null,
+                    unlimitedLabel = "${snapshot.externalProviderCount} endpoint BYOK (Chat, Thinking, Flash, Image, Video, TTS)",
                     onClick = onOpenProviders
                 )
             }
@@ -620,28 +665,24 @@ fun DashboardContent(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Ringkasan Perbandingan Mode",
+                        text = "Ringkasan Akses & Konektor",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     ComparisonLine(
-                        label = "4 Karakter Bawaan + 525+ Core Personas + Gemini AI",
+                        label = "Karakter Bawaan, 525+ Core Personas & Karakter Kustom",
                         guestOk = true
                     )
                     ComparisonLine(
-                        label = "Karakter Kustom (${GuestLimits.MAX_CUSTOM_PERSONAS} lokal vs ∞ Cloud)",
+                        label = "Chat, Voice Call, Video Call & Ekspor Reel .MP4",
                         guestOk = true
                     )
                     ComparisonLine(
-                        label = "Chat (${GuestLimits.MAX_DAILY_MESSAGES}/hari) & Call (${GuestLimits.MAX_DAILY_CALLS}/hari)",
+                        label = "Multi-Endpoint BYOK (Chat, Thinking, Flash, Image, Video, TTS)",
                         guestOk = true
                     )
                     ComparisonLine(
-                        label = "Ekspor Video Motion Reel (.MP4)",
-                        guestOk = false
-                    )
-                    ComparisonLine(
-                        label = "Sinkronisasi Multi-Perangkat Cloud Firestore",
+                        label = "Sinkronisasi Cloud Firestore (Konektor Google / GitHub)",
                         guestOk = false
                     )
                 }
@@ -772,7 +813,7 @@ private fun ComparisonLine(
             modifier = Modifier.size(16.dp)
         )
         Text(
-            text = if (guestOk) "$label · Tersedia di Mode Tamu & Google" else "$label · Khusus Akun Google",
+            text = if (guestOk) "$label · Aktif di Lokal & Cloud" else "$label · Opsional lewat Konektor Google/GitHub",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

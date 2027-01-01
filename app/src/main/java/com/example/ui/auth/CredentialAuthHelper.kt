@@ -15,6 +15,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -49,8 +50,9 @@ fun onGoogleSignInClicked(
     }
     if (clientId.isBlank() || clientId.contains("placeholder", ignoreCase = true)) {
         onAuthError(
-            "Google Sign-In belum dikonfigurasi untuk APK ini. Build ulang dengan google-services.json " +
-                "Firebase yang valid, aktifkan Google Sign-In, dan daftarkan SHA-1/SHA-256 signing key."
+            "Konektor Google belum dikonfigurasi pada build APK ini. Build ulang dengan google-services.json " +
+                "Firebase yang valid, aktifkan Google Sign-In, dan daftarkan SHA-1/SHA-256 signing key. " +
+                "Aplikasi tetap bisa dipakai penuh secara lokal tanpa login."
         )
         return
     }
@@ -90,6 +92,61 @@ fun onGoogleSignInClicked(
             )
         }
     }
+}
+
+fun onGitHubSignInClicked(
+    context: Context,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    onAuthCancelled: () -> Unit = {}
+) {
+    val apiKey = try {
+        context.getString(R.string.google_api_key)
+    } catch (_: Exception) {
+        ""
+    }
+    if (apiKey.isBlank() || apiKey.contains("placeholder", ignoreCase = true)) {
+        onAuthError(
+            "Konektor GitHub membutuhkan google-services.json Firebase asli dengan provider GitHub diaktifkan di Firebase Console. " +
+                "OAuth dijalankan aman lewat browser sistem (Custom Tabs), bukan WebView."
+        )
+        return
+    }
+    val activity = context.findActivity()
+    if (activity == null) {
+        onAuthError("Activity context diperlukan untuk membuka konektor GitHub.")
+        return
+    }
+
+    val provider = OAuthProvider.newBuilder("github.com")
+        .setScopes(listOf("read:user", "user:email"))
+        .build()
+
+    val auth = Firebase.auth
+    val pending = auth.pendingAuthResult
+    if (pending != null) {
+        pending
+            .addOnSuccessListener { onAuthSuccess() }
+            .addOnFailureListener { err ->
+                onAuthError("Login GitHub gagal: ${err.localizedMessage ?: "kesalahan OAuth"}")
+            }
+        return
+    }
+
+    auth.startActivityForSignInWithProvider(activity, provider)
+        .addOnSuccessListener { onAuthSuccess() }
+        .addOnFailureListener { err ->
+            val msg = err.localizedMessage.orEmpty()
+            if (msg.contains("cancel", ignoreCase = true) || msg.contains("closed", ignoreCase = true)) {
+                onAuthCancelled()
+            } else {
+                Log.e("Auth", "GitHub Sign-In failed", err)
+                onAuthError(
+                    "Login GitHub gagal: ${msg.ifBlank { "OAuth error" }}. " +
+                        "Pastikan GitHub OAuth aktif di Firebase Console & callback URL sudah terdaftar."
+                )
+            }
+        }
 }
 
 fun signOut(

@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.ExternalProviderConfig
 import com.example.data.model.GEMINI_PROVIDER_ID
+import com.example.data.model.ProviderRole
 import com.example.data.repository.AppSession
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -137,7 +138,7 @@ data class MediaRoutingConfig(
     val videoRouteMode: MediaRouteMode = MediaRouteMode.AUTO_FOLLOW_ACTIVE,
     val videoProviderId: String = "",
     val videoExternalModel: String = "sora-2",
-    val respectGoogleAccountLimits: Boolean = true,
+    val respectGoogleAccountLimits: Boolean = false,
     val fallbackToGeminiOnExternalError: Boolean = true
 )
 
@@ -193,19 +194,28 @@ object MediaRoutingResolver {
         val extProvider = pickExternalProvider(
             explicitId = config.voiceProviderId,
             activeProviderId = activeProviderId,
-            providers = providers
+            providers = providers,
+            preferredRole = ProviderRole.TTS
         )
         val useExternal = when (config.voiceRouteMode) {
             MediaRouteMode.EXTERNAL_BYOK -> extProvider != null
             MediaRouteMode.BUILTIN_GEMINI -> false
             MediaRouteMode.AUTO_FOLLOW_ACTIVE -> {
-                val active = providers.firstOrNull { it.id == activeProviderId }
-                active != null && !active.isBuiltInGemini
+                val roleDedicated = providers.firstOrNull { !it.isBuiltInGemini && it.roleEnum() == ProviderRole.TTS }
+                if (roleDedicated != null) true
+                else {
+                    val active = providers.firstOrNull { it.id == activeProviderId }
+                    active != null && !active.isBuiltInGemini
+                }
             }
         }
 
         return if (useExternal && extProvider != null) {
-            val ttsModel = config.voiceExternalModel.ifBlank { "tts-1" }
+            val ttsModel = if (extProvider.roleEnum() == ProviderRole.TTS && extProvider.modelId.isNotBlank()) {
+                extProvider.modelId
+            } else {
+                config.voiceExternalModel.ifBlank { "tts-1" }
+            }
             ResolvedMediaRoute(
                 engineType = ResolvedEngineType.EXTERNAL_BYOK,
                 provider = extProvider,
@@ -217,9 +227,9 @@ object MediaRoutingResolver {
         } else {
             val geminiModel = "gemini-2.5-flash"
             val note = if (config.voiceRouteMode == MediaRouteMode.EXTERNAL_BYOK && extProvider == null) {
-                "Provider eksternal belum ada — fallback ke Gemini TTS"
+                "Provider eksternal belum ada — gunakan Android TTS / Gemini"
             } else {
-                "Google Gemini TTS ($geminiModel)"
+                "Suara Bawaan (Gemini TTS / Android TTS)"
             }
             ResolvedMediaRoute(
                 engineType = ResolvedEngineType.BUILTIN_GEMINI,
@@ -249,7 +259,8 @@ object MediaRoutingResolver {
             else -> pickExternalProvider(
                 explicitId = config.imageProviderId,
                 activeProviderId = activeProviderId,
-                providers = providers
+                providers = providers,
+                preferredRole = ProviderRole.IMAGE
             )
         }
 
@@ -259,13 +270,21 @@ object MediaRoutingResolver {
             config.imageRouteMode == MediaRouteMode.EXTERNAL_BYOK -> extProvider != null
             config.imageRouteMode == MediaRouteMode.BUILTIN_GEMINI -> false
             else -> {
-                val active = providers.firstOrNull { it.id == activeProviderId }
-                active != null && !active.isBuiltInGemini
+                val roleDedicated = providers.firstOrNull { !it.isBuiltInGemini && it.roleEnum() == ProviderRole.IMAGE }
+                if (roleDedicated != null) true
+                else {
+                    val active = providers.firstOrNull { it.id == activeProviderId }
+                    active != null && !active.isBuiltInGemini
+                }
             }
         }
 
         return if (useExternal && extProvider != null) {
-            val imgModel = config.imageExternalModel.ifBlank { "gpt-image-1" }
+            val imgModel = if (extProvider.roleEnum() == ProviderRole.IMAGE && extProvider.modelId.isNotBlank()) {
+                extProvider.modelId
+            } else {
+                config.imageExternalModel.ifBlank { "gpt-image-1" }
+            }
             ResolvedMediaRoute(
                 engineType = ResolvedEngineType.EXTERNAL_BYOK,
                 provider = extProvider,
@@ -275,19 +294,14 @@ object MediaRoutingResolver {
                 fallbackAllowed = config.fallbackToGeminiOnExternalError
             )
         } else {
-            val wantPro = studioEngineOverrideId == "gemini_3_pro_image" ||
-                (config.imageUseProWhenGoogleSignedIn && !session.isGuest)
             val modelId = "gemini-2.5-flash"
-            val lockedReason = if (wantPro && session.isGuest && config.respectGoogleAccountLimits) {
-                "Gemini 3 Pro Image butuh Akun Google (atau gunakan Nano Banana 2.1 / BYOK)."
-            } else null
             ResolvedMediaRoute(
                 engineType = ResolvedEngineType.BUILTIN_GEMINI,
                 provider = ProviderVaultRepository.builtInGeminiProvider,
                 effectiveModelId = modelId,
                 accountStatusLabel = accountLabel,
                 routeSummary = "Google Gemini Image ($modelId)",
-                lockedReason = lockedReason,
+                lockedReason = null,
                 fallbackAllowed = false
             )
         }
@@ -303,34 +317,35 @@ object MediaRoutingResolver {
         val extProvider = pickExternalProvider(
             explicitId = config.videoProviderId,
             activeProviderId = activeProviderId,
-            providers = providers
+            providers = providers,
+            preferredRole = ProviderRole.VIDEO
         )
         val useExternal = when (config.videoRouteMode) {
             MediaRouteMode.EXTERNAL_BYOK -> extProvider != null
             MediaRouteMode.BUILTIN_GEMINI -> false
             MediaRouteMode.AUTO_FOLLOW_ACTIVE -> {
-                val active = providers.firstOrNull { it.id == activeProviderId }
-                active != null && !active.isBuiltInGemini
+                val roleDedicated = providers.firstOrNull { !it.isBuiltInGemini && it.roleEnum() == ProviderRole.VIDEO }
+                if (roleDedicated != null) true
+                else {
+                    val active = providers.firstOrNull { it.id == activeProviderId }
+                    active != null && !active.isBuiltInGemini
+                }
             }
         }
 
-        val lockedInGuest = session.isGuest &&
-            config.respectGoogleAccountLimits &&
-            !GuestLimits.ALLOW_VIDEO_REEL_EXPORT_IN_GUEST &&
-            !useExternal
-
         return if (useExternal && extProvider != null) {
-            val vidModel = config.videoExternalModel.ifBlank { "sora-2" }
-            val guestNote = if (session.isGuest && config.respectGoogleAccountLimits && !GuestLimits.ALLOW_VIDEO_REEL_EXPORT_IN_GUEST) {
-                "Mode Tamu: Ekspor .MP4 lokal terkunci—login Google untuk ekspor penuh, atau uji endpoint BYOK eksternal."
-            } else null
+            val vidModel = if (extProvider.roleEnum() == ProviderRole.VIDEO && extProvider.modelId.isNotBlank()) {
+                extProvider.modelId
+            } else {
+                config.videoExternalModel.ifBlank { "sora-2" }
+            }
             ResolvedMediaRoute(
                 engineType = ResolvedEngineType.EXTERNAL_BYOK,
                 provider = extProvider,
                 effectiveModelId = vidModel,
                 accountStatusLabel = accountLabel,
                 routeSummary = "${extProvider.name} (/videos/generations + Reel H.264 · $vidModel)",
-                lockedReason = guestNote,
+                lockedReason = null,
                 fallbackAllowed = config.fallbackToGeminiOnExternalError
             )
         } else {
@@ -340,9 +355,7 @@ object MediaRoutingResolver {
                 effectiveModelId = "gemini-keyframe-reel-h264",
                 accountStatusLabel = accountLabel,
                 routeSummary = "Gemini Keyframes + Renderer .MP4 Lokal",
-                lockedReason = if (lockedInGuest) {
-                    "Ekspor Video Reel .MP4 terkunci di Mode Tamu. Masuk dengan Google di Dashboard untuk membuka ekspor penuh."
-                } else null,
+                lockedReason = null,
                 fallbackAllowed = false
             )
         }
@@ -365,10 +378,14 @@ object MediaRoutingResolver {
     private fun pickExternalProvider(
         explicitId: String,
         activeProviderId: String,
-        providers: List<ExternalProviderConfig>
+        providers: List<ExternalProviderConfig>,
+        preferredRole: ProviderRole? = null
     ): ExternalProviderConfig? {
         if (explicitId.isNotBlank() && explicitId != GEMINI_PROVIDER_ID) {
             providers.firstOrNull { it.id == explicitId && !it.isBuiltInGemini }?.let { return it }
+        }
+        if (preferredRole != null) {
+            providers.firstOrNull { !it.isBuiltInGemini && it.roleEnum() == preferredRole }?.let { return it }
         }
         if (activeProviderId != GEMINI_PROVIDER_ID) {
             providers.firstOrNull { it.id == activeProviderId && !it.isBuiltInGemini }?.let { return it }
@@ -377,8 +394,8 @@ object MediaRoutingResolver {
     }
 
     private fun accountStatusText(session: AppSession): String = when (session) {
-        is AppSession.Guest -> "Mode Tamu (Kuota Terbatas)"
-        is AppSession.Authenticated -> "Akun Google (${session.email ?: session.displayName ?: "Pro"})"
+        is AppSession.Guest -> "Lokal · Akses Penuh"
+        is AppSession.Authenticated -> "Konektor Cloud (${session.email ?: session.displayName ?: "Terhubung"})"
     }
 }
 
@@ -436,7 +453,7 @@ class UserSafetyAndMediaPreferences(context: Context) {
                 videoRouteMode = MediaRouteMode.fromRaw(prefs[Keys.videoMode]),
                 videoProviderId = prefs[Keys.videoProviderId] ?: "",
                 videoExternalModel = prefs[Keys.videoExternalModel] ?: "sora-2",
-                respectGoogleAccountLimits = prefs[Keys.respectGoogleLimits] ?: true,
+                respectGoogleAccountLimits = prefs[Keys.respectGoogleLimits] ?: false,
                 fallbackToGeminiOnExternalError = prefs[Keys.fallbackOnError] ?: true
             )
         )
@@ -543,7 +560,7 @@ class UserSafetyAndMediaPreferences(context: Context) {
                 videoRouteMode = MediaRouteMode.fromRaw(prefs[Keys.videoMode]),
                 videoProviderId = prefs[Keys.videoProviderId] ?: "",
                 videoExternalModel = prefs[Keys.videoExternalModel] ?: "sora-2",
-                respectGoogleAccountLimits = prefs[Keys.respectGoogleLimits] ?: true,
+                respectGoogleAccountLimits = prefs[Keys.respectGoogleLimits] ?: false,
                 fallbackToGeminiOnExternalError = prefs[Keys.fallbackOnError] ?: true
             )
             val updated = transform(current)

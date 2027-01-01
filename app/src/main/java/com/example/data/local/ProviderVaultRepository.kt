@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.ExternalProviderConfig
 import com.example.data.model.GEMINI_PROVIDER_ID
+import com.example.data.model.ProviderRole
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -28,6 +29,7 @@ class ProviderVaultRepository(context: Context) {
     private val appContext = context.applicationContext
     private val providersKey = stringPreferencesKey("encrypted_providers_json")
     private val activeProviderIdKey = stringPreferencesKey("active_provider_id")
+    private fun roleKey(role: ProviderRole) = stringPreferencesKey("active_provider_role_${role.name}")
 
     companion object {
         private const val TAG = "ProviderVault"
@@ -45,7 +47,9 @@ class ProviderVaultRepository(context: Context) {
             modelId = "gemini-2.5-flash",
             temperature = 0.85f,
             isBuiltInGemini = true,
-            lastTestStatus = "Active via Firebase App Check"
+            lastTestStatus = "Active via Firebase App Check",
+            role = ProviderRole.CHAT.name,
+            note = "Default bawaan (Chat/Vision/Flash)"
         )
     }
 
@@ -61,9 +65,27 @@ class ProviderVaultRepository(context: Context) {
             prefs[activeProviderIdKey] ?: GEMINI_PROVIDER_ID
         }
 
+    val roleDefaultsFlow: Flow<Map<ProviderRole, String>> =
+        appContext.providerDataStore.data.map { prefs ->
+            buildMap {
+                ProviderRole.entries.forEach { role ->
+                    prefs[roleKey(role)]?.takeIf { it.isNotBlank() }?.let { put(role, it) }
+                }
+            }
+        }
+
     suspend fun setActiveProvider(providerId: String) {
         appContext.providerDataStore.edit { prefs ->
             prefs[activeProviderIdKey] = providerId
+        }
+    }
+
+    suspend fun setActiveProviderForRole(role: ProviderRole, providerId: String) {
+        appContext.providerDataStore.edit { prefs ->
+            prefs[roleKey(role)] = providerId
+            if (role == ProviderRole.CHAT || role == ProviderRole.FLASH || role == ProviderRole.THINKING) {
+                prefs[activeProviderIdKey] = providerId
+            }
         }
     }
 
@@ -90,6 +112,11 @@ class ProviderVaultRepository(context: Context) {
             if (prefs[activeProviderIdKey] == providerId) {
                 prefs[activeProviderIdKey] = GEMINI_PROVIDER_ID
             }
+            ProviderRole.entries.forEach { role ->
+                if (prefs[roleKey(role)] == providerId) {
+                    prefs.remove(roleKey(role))
+                }
+            }
         }
     }
 
@@ -105,6 +132,8 @@ class ProviderVaultRepository(context: Context) {
                 put("temperature", item.temperature.toDouble())
                 put("lastTestStatus", item.lastTestStatus ?: "")
                 put("lastLatencyMs", item.lastLatencyMs ?: -1L)
+                put("role", item.roleEnum().name)
+                put("note", item.note)
             }
             array.put(obj)
         }
@@ -121,6 +150,8 @@ class ProviderVaultRepository(context: Context) {
                     val latency = obj.optLong("lastLatencyMs", -1L).takeIf { it >= 0L }
                     val status = obj.optString("lastTestStatus", "").takeIf { it.isNotBlank() }
                     val encryptedKey = obj.optString("encryptedApiKey", "")
+                    val role = ProviderRole.fromRaw(obj.optString("role", ProviderRole.CHAT.name)).name
+                    val note = obj.optString("note", "")
                     add(
                         ExternalProviderConfig(
                             id = obj.getString("id"),
@@ -131,7 +162,9 @@ class ProviderVaultRepository(context: Context) {
                             temperature = obj.optDouble("temperature", 0.8).toFloat(),
                             isBuiltInGemini = false,
                             lastTestStatus = status,
-                            lastLatencyMs = latency
+                            lastLatencyMs = latency,
+                            role = role,
+                            note = note
                         )
                     )
                 }

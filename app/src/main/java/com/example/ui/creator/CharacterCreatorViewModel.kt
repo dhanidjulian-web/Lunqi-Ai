@@ -449,7 +449,7 @@ class CharacterCreatorViewModel(
                             text = sampleText,
                             voiceName = f.voiceName,
                             voiceStyle = f.voiceStyle,
-                            expressive = !isGuestMode
+                            expressive = true
                         )
                     }
                 } else {
@@ -457,15 +457,28 @@ class CharacterCreatorViewModel(
                         text = sampleText,
                         voiceName = f.voiceName,
                         voiceStyle = f.voiceStyle,
-                        expressive = !isGuestMode
+                        expressive = true
                     )
                 }
                 audioPlayer.playAudioBytes(audioBytes, appContext)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Voice preview failed", e)
-                _previewError.value = "Uji suara gagal: ${e.localizedMessage ?: "Error"}"
+                val ctx = appContext
+                if (ctx != null) {
+                    Log.w(TAG, "Cloud voice preview unavailable; using Android TTS fallback", e)
+                    try {
+                        com.example.audio.speakNaturally(ctx, sampleText)
+                    } catch (fbErr: CancellationException) {
+                        throw fbErr
+                    } catch (fbErr: Exception) {
+                        Log.e(TAG, "Voice preview fallback failed", fbErr)
+                        _previewError.value = "Uji suara gagal: ${fbErr.localizedMessage ?: "Error"}"
+                    }
+                } else {
+                    Log.e(TAG, "Voice preview failed", e)
+                    _previewError.value = "Uji suara gagal: ${e.localizedMessage ?: "Error"}"
+                }
             }
         }
     }
@@ -487,20 +500,6 @@ class CharacterCreatorViewModel(
 
         viewModelScope.launch {
             _form.update { it.copy(isSaving = true, errorMessage = null, guestLimitReached = false) }
-            if (isGuestMode && current.editingPersonaId.isBlank()) {
-                val customCount = repository.countCustomPersonas()
-                if (customCount >= GuestLimits.MAX_CUSTOM_PERSONAS) {
-                    _form.update {
-                        it.copy(
-                            isSaving = false,
-                            guestLimitReached = true,
-                            errorMessage = "Batas Mode Tamu tercapai (maksimal ${GuestLimits.MAX_CUSTOM_PERSONAS} karakter kustom). Masuk dengan Google di Dashboard untuk karakter tanpa batasan."
-                        )
-                    }
-                    return@launch
-                }
-            }
-
             val result = repository.savePersona(current.toPersona(currentUserId))
             result.onSuccess { savedId ->
                 _form.update { it.copy(isSaving = false) }

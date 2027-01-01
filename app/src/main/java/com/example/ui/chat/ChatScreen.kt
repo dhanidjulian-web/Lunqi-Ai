@@ -296,7 +296,7 @@ fun ChatScreen(
                                 )
                                 Text(
                                     text = buildString {
-                                        append(activeProvider?.name ?: "Gemini 4 Hydrogen")
+                                        append(activeProvider?.name ?: "Gemini 2.5 Flash")
                                         if (safetyState.isEffectiveUnfilteredActive) append(" · Unfiltered")
                                         if (safetyState.isEffectiveNsfwActive) append(" · NSFW")
                                         append(" · Tap Spec")
@@ -584,7 +584,7 @@ fun ChatScreen(
                                         MessageBubble(
                                             text = activePersona.greetingMessage,
                                             isUser = false,
-                                            providerLabel = "Gemini 4 Hydrogen",
+                                            providerLabel = "Gemini 2.5 Flash",
                                             hasAttachment = false,
                                             attachmentSummary = null,
                                             isSpeaking = speakingMessageId == "greeting" && (isAudioPlaying || isSynthesizingAudio),
@@ -657,7 +657,7 @@ fun ChatScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Akan diproses dengan Gemini 4 Neon (Vision)",
+                                text = "Akan diproses dengan Vision (${activeProvider?.name ?: "Gemini 2.5 Flash"})",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -727,11 +727,7 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (viewModel.isGuestMode) {
-                                "Balas ke ${persona?.name ?: "Karakter"} · Sisa ${usageSnapshot.remainingMessages} pesan"
-                            } else {
-                                "Balas ke ${persona?.name ?: "Karakter"}"
-                            },
+                            text = "Balas ke ${persona?.name ?: "Karakter"}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

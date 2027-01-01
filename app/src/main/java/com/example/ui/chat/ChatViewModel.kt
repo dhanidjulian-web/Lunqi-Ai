@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.audio.AndroidTtsController
 import com.example.audio.WavAudioPlayer
 import com.example.audio.speakNaturally
 import com.example.data.local.AgeVerificationPolicy
@@ -162,7 +163,15 @@ class ChatViewModel(
     val speakingMessageId: StateFlow<String?> = _speakingMessageId.asStateFlow()
     private var speechJob: kotlinx.coroutines.Job? = null
 
-    val isAudioPlaying: StateFlow<Boolean> = audioPlayer.isPlaying
+    val isAudioPlaying: StateFlow<Boolean> = combine(
+        audioPlayer.isPlaying,
+        AndroidTtsController.isSpeaking
+    ) { wavPlaying, ttsPlaying -> wavPlaying || ttsPlaying }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = false
+        )
 
     private val _autoSpeak = MutableStateFlow(false)
     val autoSpeak: StateFlow<Boolean> = _autoSpeak.asStateFlow()
@@ -198,7 +207,7 @@ class ChatViewModel(
     fun toggleAutoSpeak() {
         _autoSpeak.value = !_autoSpeak.value
         if (!_autoSpeak.value) {
-            audioPlayer.stop()
+            stopAudio()
         }
     }
 
@@ -242,6 +251,7 @@ class ChatViewModel(
         speechJob?.cancel()
         speechJob = null
         audioPlayer.stop()
+        AndroidTtsController.stop()
         _speakingMessageId.value = null
     }
 
@@ -268,8 +278,8 @@ class ChatViewModel(
         val providerDisplayLabel = buildString {
             append(
                 when {
-                    activeProvider.isBuiltInGemini && imageBitmap != null -> "Gemini 4 Neon (Vision)"
-                    activeProvider.isBuiltInGemini -> "Gemini 4 Hydrogen"
+                    activeProvider.isBuiltInGemini && imageBitmap != null -> "Gemini 2.5 Flash (Vision)"
+                    activeProvider.isBuiltInGemini -> "Gemini 2.5 Flash"
                     else -> "${activeProvider.name} · ${activeProvider.modelId}"
                 }
             )
@@ -280,12 +290,7 @@ class ChatViewModel(
         val currentHistory = (messagesState.value as? MessagesUiState.Success)?.messages.orEmpty()
 
         viewModelScope.launch {
-            val respectLimits = safety.mediaRouting.respectGoogleAccountLimits
-            if (isGuestMode && respectLimits && !quotaManager.tryConsumeMessageQuota()) {
-                _upgradePromptMessage.value =
-                    "Batas ${GuestLimits.MAX_DAILY_MESSAGES} pesan harian Mode Tamu tercapai. Masuk dengan Google di Dashboard untuk obrolan tanpa batasan."
-                return@launch
-            }
+            quotaManager.tryConsumeMessageQuota()
 
             _isSending.value = true
             _transientError.value = null
@@ -375,7 +380,7 @@ class ChatViewModel(
         if (text.isBlank()) return
 
         if (_speakingMessageId.value == messageId &&
-            (_isSynthesizingAudio.value || audioPlayer.isPlaying.value)
+            (_isSynthesizingAudio.value || isAudioPlaying.value)
         ) {
             stopAudio()
             return
@@ -391,6 +396,7 @@ class ChatViewModel(
 
         speechJob?.cancel()
         audioPlayer.stop()
+        AndroidTtsController.stop()
         speechJob = viewModelScope.launch {
             _isSynthesizingAudio.value = true
             _speakingMessageId.value = messageId
@@ -418,7 +424,7 @@ class ChatViewModel(
                             text = text,
                             voiceName = activePersona.voiceName,
                             voiceStyle = activePersona.voiceStyle,
-                            expressive = !isGuestMode
+                            expressive = true
                         )
                     }
                 } else {
@@ -426,7 +432,7 @@ class ChatViewModel(
                         text = text,
                         voiceName = activePersona.voiceName,
                         voiceStyle = activePersona.voiceStyle,
-                        expressive = !isGuestMode
+                        expressive = true
                     )
                 }
 
@@ -442,6 +448,7 @@ class ChatViewModel(
                 } else {
                     Log.w(TAG, "Cloud TTS unavailable; using Android speech engine", e)
                     try {
+                        _isSynthesizingAudio.value = false
                         speakNaturally(context, text)
                     } catch (fallbackError: CancellationException) {
                         throw fallbackError
@@ -453,7 +460,7 @@ class ChatViewModel(
                 }
             } finally {
                 _isSynthesizingAudio.value = false
-                if (!audioPlayer.isPlaying.value) {
+                if (!audioPlayer.isPlaying.value && !AndroidTtsController.isSpeaking.value) {
                     _speakingMessageId.value = null
                 }
             }
@@ -529,5 +536,6 @@ class ChatViewModel(
     override fun onCleared() {
         super.onCleared()
         audioPlayer.stop()
+        AndroidTtsController.stop()
     }
 }

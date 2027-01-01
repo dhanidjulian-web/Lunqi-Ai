@@ -166,9 +166,9 @@ fun CompanionsScreen(
                             )
                             Text(
                                 text = if (viewModel.isGuestMode) {
-                                    "Mode Tamu · Sisa ${usageSnapshot.remainingMessages} pesan, ${usageSnapshot.remainingCalls} call hari ini"
+                                    "Lokal · Akses Penuh Tanpa Batasan"
                                 } else {
-                                    "Akun Google · Akses Penuh Tanpa Batasan"
+                                    "Cloud Terhubung · Sinkronisasi Aktif"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -206,22 +206,14 @@ fun CompanionsScreen(
                         }
                         Surface(
                             onClick = onOpenDashboard,
-                            color = if (viewModel.isGuestMode) {
-                                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.8f)
-                            } else {
-                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f)
-                            },
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f),
                             shape = RoundedCornerShape(50),
                             modifier = Modifier.testTag("companions_mode_pill")
                         ) {
                             Text(
-                                text = if (viewModel.isGuestMode) "Tamu" else "Pro",
+                                text = if (viewModel.isGuestMode) "Lokal" else "Cloud",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (viewModel.isGuestMode) {
-                                    MaterialTheme.colorScheme.onTertiaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                },
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                             )
                         }

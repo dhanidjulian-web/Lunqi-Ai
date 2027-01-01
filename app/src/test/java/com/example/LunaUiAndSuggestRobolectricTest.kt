@@ -219,7 +219,7 @@ class LunaUiAndSuggestRobolectricTest {
 
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("dashboard_screen").assertIsDisplayed()
-        composeRule.onNodeWithText("Mode Tamu · Terbatas").assertIsDisplayed()
+        composeRule.onNodeWithText("Lokal · Tanpa Batasan").assertIsDisplayed()
         composeRule.onNodeWithTag("dashboard_google_sign_in_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("dashboard_sign_out_button").assertDoesNotExist()
 
@@ -260,7 +260,7 @@ class LunaUiAndSuggestRobolectricTest {
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Tanpa Batasan").assertIsDisplayed()
+        composeRule.onNodeWithText("Cloud · Terhubung").assertIsDisplayed()
         composeRule.onNodeWithText("Dhani Yuliawan").assertIsDisplayed()
         composeRule.onNodeWithTag("dashboard_google_sign_in_button").assertDoesNotExist()
         composeRule.onNodeWithTag("dashboard_sync_guest_button").performScrollTo().performClick()
@@ -307,7 +307,7 @@ class LunaUiAndSuggestRobolectricTest {
                     text = "Halo Kirana",
                     hasAttachment = false,
                     attachmentSummary = null,
-                    providerLabel = "Gemini 4 Hydrogen",
+                    providerLabel = "Gemini 2.5 Flash",
                     createdAtMs = 3000L
                 )
             )
@@ -464,12 +464,16 @@ class LunaUiAndSuggestRobolectricTest {
         composeRule.onNodeWithTag("byok_model_item_gpt-4o-mini").assertIsDisplayed()
 
         // Filter via family chip "Free"
+        composeRule.onNodeWithTag("byok_model_family_row")
+            .performScrollToNode(androidx.compose.ui.test.hasText("Free"))
         composeRule.onNodeWithText("Free").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("byok_model_item_qwen-2.5-72b:free").assertIsDisplayed()
         composeRule.onNodeWithTag("byok_model_item_gpt-4o-mini").assertDoesNotExist()
 
         // Reset to Semua and search "llama"
+        composeRule.onNodeWithTag("byok_model_family_row")
+            .performScrollToNode(androidx.compose.ui.test.hasText("Semua"))
         composeRule.onNodeWithText("Semua").performClick()
         composeRule.onNodeWithTag("byok_model_search_input").performTextInput("llama")
         composeRule.waitForIdle()
@@ -529,7 +533,7 @@ class LunaUiAndSuggestRobolectricTest {
                             chatProbePassed = true
                         )
                     },
-                    onSave = { name, url, _, model, _, _ ->
+                    onSave = { name, url, _, model, _, _, _, _ ->
                         savedTuple = Triple(name, url, model)
                     }
                 )
@@ -950,7 +954,7 @@ class LunaUiAndSuggestRobolectricTest {
                         discoveredModels = emptyList(),
                         onCheckAndFetchModels = { _, _, _, _ -> },
                         onTestSelectedModel = { _, _, _, _, _ -> },
-                        onSave = { _, _, _, _, _, _ -> },
+                        onSave = { _, _, _, _, _, _, _, _ -> },
                         onBack = { byokBackClicks++ }
                     )
                 }

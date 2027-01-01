@@ -2,10 +2,10 @@ package com.example.ui.providers
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.local.GuestLimits
 import com.example.data.local.ProviderVaultRepository
 import com.example.data.model.ExternalProviderConfig
 import com.example.data.model.GEMINI_PROVIDER_ID
+import com.example.data.model.ProviderRole
 import com.example.data.remote.ByokValidationReport
 import com.example.data.remote.DiscoveredModel
 import com.example.data.remote.OpenAiCompatibleClient
@@ -38,6 +38,16 @@ class ProvidersViewModel(
             initialValue = GEMINI_PROVIDER_ID
         )
 
+    val roleDefaults: StateFlow<Map<ProviderRole, String>> = vault.roleDefaultsFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyMap()
+        )
+
+    private val _selectedRoleFilter = MutableStateFlow<ProviderRole?>(null)
+    val selectedRoleFilter: StateFlow<ProviderRole?> = _selectedRoleFilter.asStateFlow()
+
     private val _testingProviderId = MutableStateFlow<String?>(null)
     val testingProviderId: StateFlow<String?> = _testingProviderId.asStateFlow()
 
@@ -62,6 +72,10 @@ class ProvidersViewModel(
     private val _upgradePromptMessage = MutableStateFlow<String?>(null)
     val upgradePromptMessage: StateFlow<String?> = _upgradePromptMessage.asStateFlow()
 
+    fun selectRoleFilter(role: ProviderRole?) {
+        _selectedRoleFilter.value = role
+    }
+
     fun validateByokDraft(baseUrl: String, apiKey: String): ByokValidationReport {
         return openAiClient.validateByokInputs(baseUrl, apiKey)
     }
@@ -73,6 +87,13 @@ class ProvidersViewModel(
         }
     }
 
+    fun setActiveProviderForRole(role: ProviderRole, providerId: String) {
+        viewModelScope.launch {
+            vault.setActiveProviderForRole(role, providerId)
+            _statusMessage.value = "Default ${role.shortLabel} diperbarui."
+        }
+    }
+
     fun testSavedProvider(config: ExternalProviderConfig) {
         if (config.isBuiltInGemini) {
             _statusMessage.value = "Google Gemini aktif via Firebase App Check (keyless)."
@@ -81,14 +102,15 @@ class ProvidersViewModel(
         viewModelScope.launch {
             _testingProviderId.value = config.id
             val modelCheck = openAiClient.fetchAndValidateEndpoint(config.baseUrl, config.apiKey, config.modelId)
-            val probe = if (modelCheck.success && !modelCheck.chatProbePassed && config.modelId.isNotBlank()) {
+            val isChatCapable = config.roleEnum() in setOf(ProviderRole.CHAT, ProviderRole.THINKING, ProviderRole.FLASH)
+            val probe = if (isChatCapable && modelCheck.success && !modelCheck.chatProbePassed && config.modelId.isNotBlank()) {
                 openAiClient.testModelCompletion(config)
             } else {
                 modelCheck
             }
             val updated = config.copy(
                 lastTestStatus = if (probe.success) {
-                    "Verified · ${probe.latencyMs}ms"
+                    if (isChatCapable) "Verified · ${probe.latencyMs}ms" else "Models OK · ${probe.latencyMs}ms"
                 } else {
                     "Failed (${probe.statusCode})"
                 },
@@ -121,8 +143,8 @@ class ProvidersViewModel(
         if (cleanModel.isEmpty()) return
         viewModelScope.launch {
             vault.saveProvider(config.copy(modelId = cleanModel))
-            vault.setActiveProvider(config.id)
-            _statusMessage.value = "Model '${cleanModel}' dipilih & diaktifkan untuk ${config.name}."
+            vault.setActiveProviderForRole(config.roleEnum(), config.id)
+            _statusMessage.value = "Model '${cleanModel}' dipilih & diaktifkan (${config.roleEnum().shortLabel}) untuk ${config.name}."
         }
     }
 
@@ -186,7 +208,9 @@ class ProvidersViewModel(
         apiKey: String,
         modelId: String,
         temperature: Float,
-        activateImmediately: Boolean
+        activateImmediately: Boolean,
+        role: ProviderRole = ProviderRole.CHAT,
+        note: String = ""
     ): Boolean {
         val cleanName = name.trim()
         val cleanModel = modelId.trim()
@@ -196,15 +220,6 @@ class ProvidersViewModel(
                 ?: validation.apiKeyError
                 ?: "Nama, Base URL, dan Model ID wajib diisi dengan format valid."
             return false
-        }
-
-        if (isGuestMode && existingId.isNullOrBlank()) {
-            val existingExternalCount = providers.value.count { !it.isBuiltInGemini }
-            if (existingExternalCount >= GuestLimits.MAX_EXTERNAL_PROVIDERS) {
-                _upgradePromptMessage.value =
-                    "Mode Tamu dibatasi maksimal ${GuestLimits.MAX_EXTERNAL_PROVIDERS} endpoint eksternal. Masuk dengan Google di Dashboard untuk multi-endpoint tanpa batasan."
-                return false
-            }
         }
 
         val lastProbe = _modelProbeResult.value ?: _editorTestResult.value
@@ -224,16 +239,18 @@ class ProvidersViewModel(
             temperature = temperature,
             isBuiltInGemini = false,
             lastTestStatus = statusLabel,
-            lastLatencyMs = lastProbe?.latencyMs
+            lastLatencyMs = lastProbe?.latencyMs,
+            role = role.name,
+            note = note.trim()
         )
 
         viewModelScope.launch {
             vault.saveProvider(config)
             if (activateImmediately) {
-                vault.setActiveProvider(config.id)
+                vault.setActiveProviderForRole(role, config.id)
             }
             clearEditorTestState()
-            _statusMessage.value = "BYOK ${config.name} (${config.modelId}) tersimpan aman di Android Keystore."
+            _statusMessage.value = "Endpoint ${config.name} · ${role.shortLabel} (${config.modelId}) tersimpan aman."
         }
         return true
     }

@@ -459,16 +459,7 @@ class MediaStudioViewModel(
         }
 
         viewModelScope.launch {
-            val respectLimits = currentSafety.mediaRouting.respectGoogleAccountLimits
-            if (isGuestMode && respectLimits && !quotaManager.tryConsumeStudioImageQuota()) {
-                _uiState.update {
-                    it.copy(
-                        upgradePromptMessage = "Batas ${GuestLimits.MAX_DAILY_STUDIO_IMAGES} gambar Studio harian Mode Tamu tercapai. Masuk dengan Google di Dashboard untuk generate tanpa batasan."
-                    )
-                }
-                return@launch
-            }
-
+            quotaManager.tryConsumeStudioImageQuota()
             _genState.value = StudioGenerationState.Loading
             _uiState.update { it.copy(statusNotice = null, exportedVideoPath = null) }
             try {
@@ -596,9 +587,7 @@ class MediaStudioViewModel(
                         }
                         return@launch
                     } catch (extErr: Exception) {
-                        val canFallbackLocal = videoRoute.fallbackAllowed &&
-                            framesToRender.isNotEmpty() &&
-                            (!isGuestMode || !currentSafety.mediaRouting.respectGoogleAccountLimits || GuestLimits.ALLOW_VIDEO_REEL_EXPORT_IN_GUEST)
+                        val canFallbackLocal = videoRoute.fallbackAllowed && framesToRender.isNotEmpty()
                         if (!canFallbackLocal) {
                             if (videoRoute.lockedReason != null) {
                                 _uiState.update {
@@ -692,7 +681,7 @@ class MediaStudioViewModel(
                             text = text,
                             voiceName = voice,
                             voiceStyle = style,
-                            expressive = !isGuestMode
+                            expressive = true
                         )
                     }
                 } else {
@@ -700,14 +689,21 @@ class MediaStudioViewModel(
                         text = text,
                         voiceName = voice,
                         voiceStyle = style,
-                        expressive = !isGuestMode
+                        expressive = true
                     )
                 }
                 audioPlayer.playAudioBytes(audioBytes, appContext)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(statusNotice = e.localizedMessage) }
+                Log.w(TAG, "Cloud TTS failed in Studio; falling back to Android TTS", e)
+                try {
+                    com.example.audio.speakNaturally(appContext, text)
+                } catch (fbErr: CancellationException) {
+                    throw fbErr
+                } catch (fbErr: Exception) {
+                    _uiState.update { it.copy(statusNotice = fbErr.localizedMessage ?: "Suara TTS gagal.") }
+                }
             } finally {
                 _uiState.update { it.copy(isAudioPlaying = false) }
             }

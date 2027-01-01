@@ -330,83 +330,222 @@ class SpeechInputController(
     }
 }
 
-suspend fun speakNaturally(context: Context, text: String) = suspendCancellableCoroutine<Unit> { continuation ->
-    val finished = AtomicBoolean(false)
-    val engineRef = AtomicReference<TextToSpeech?>()
-    val utteranceId = UUID.randomUUID().toString()
+object AndroidTtsController {
+    private const val TAG = "AndroidTtsController"
 
-    fun finish(error: Throwable? = null) {
-        if (finished.compareAndSet(false, true)) {
-            engineRef.getAndSet(null)?.shutdown()
-            if (continuation.isActive) {
-                if (error == null) continuation.resume(Unit) else continuation.resumeWithException(error)
-            }
-        }
-    }
+    private val _isSpeaking = MutableStateFlow(false)
+    val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
-    continuation.invokeOnCancellation {
-        finished.set(true)
-        engineRef.getAndSet(null)?.apply {
-            stop()
-            shutdown()
-        }
-    }
+    @Volatile
+    private var engine: TextToSpeech? = null
 
-    val engine = TextToSpeech(context.applicationContext) { status ->
-        Handler(Looper.getMainLooper()).post {
-            if (finished.get()) return@post
-            val tts = engineRef.get() ?: return@post
-            if (status != TextToSpeech.SUCCESS) {
-                finish(IllegalStateException("Android Text-to-Speech tidak berhasil diinisialisasi."))
+    @Volatile
+    private var isInitialized = false
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val pendingInitCallbacks = mutableListOf<(Result<TextToSpeech>) -> Unit>()
+
+    private fun ensureEngine(context: Context, onReady: (Result<TextToSpeech>) -> Unit) {
+        mainHandler.post {
+            val current = engine
+            if (current != null && isInitialized) {
+                onReady(Result.success(current))
                 return@post
             }
+            pendingInitCallbacks.add(onReady)
+            if (current != null) return@post
 
-            try {
-                val languageResult = tts.setLanguage(Locale.forLanguageTag("id-ID"))
-                if (languageResult == TextToSpeech.LANG_MISSING_DATA ||
-                    languageResult == TextToSpeech.LANG_NOT_SUPPORTED
-                ) {
-                    tts.setLanguage(Locale.getDefault())
+            val created = TextToSpeech(context.applicationContext) { status ->
+                mainHandler.post {
+                    val tts = engine
+                    val callbacks = pendingInitCallbacks.toList()
+                    pendingInitCallbacks.clear()
+                    if (status == TextToSpeech.SUCCESS && tts != null) {
+                        isInitialized = true
+                        try {
+                            tts.setAudioAttributes(
+                                AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                    .build()
+                            )
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Unable to set TTS audio attributes", e)
+                        }
+                        callbacks.forEach { it(Result.success(tts)) }
+                    } else {
+                        isInitialized = false
+                        engine = null
+                        val err = IllegalStateException("Android Text-to-Speech tidak berhasil diinisialisasi.")
+                        callbacks.forEach { it(Result.failure(err)) }
+                    }
                 }
-                tts.setSpeechRate(0.94f)
-                tts.setPitch(0.98f)
+            }
+            engine = created
+        }
+    }
+
+    private fun selectBestVoice(tts: TextToSpeech, targetLocale: Locale) {
+        val langResult = tts.setLanguage(targetLocale)
+        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            tts.setLanguage(Locale.getDefault())
+        }
+        try {
+            val voices = tts.voices ?: return
+            val idVoices = voices.filter {
+                it.locale.language.equals(targetLocale.language, ignoreCase = true) &&
+                    !it.isNetworkConnectionRequired
+            }
+            val preferred = idVoices.maxByOrNull { voice ->
+                var score = voice.quality
+                val name = voice.name.lowercase(Locale.US)
+                if ("female" in name || "ida" in name || "ind" in name) score += 150
+                if ("local" in name) score += 20
+                score
+            } ?: voices.firstOrNull {
+                it.locale.language.equals(targetLocale.language, ignoreCase = true)
+            }
+            if (preferred != null) {
+                tts.voice = preferred
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Voice selection skipped", e)
+        }
+    }
+
+    private fun splitIntoSpeechChunks(rawText: String, maxChunkLen: Int): List<String> {
+        val cleaned = rawText
+            .replace(Regex("\\*[^*]{1,80}\\*"), "")
+            .replace(Regex("[*_`#~]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (cleaned.isEmpty()) return emptyList()
+        if (cleaned.length <= maxChunkLen) return listOf(cleaned)
+
+        val chunks = mutableListOf<String>()
+        var remaining = cleaned
+        while (remaining.isNotEmpty()) {
+            if (remaining.length <= maxChunkLen) {
+                chunks.add(remaining)
+                break
+            }
+            val slice = remaining.substring(0, maxChunkLen)
+            val breakIdx = maxOf(
+                slice.lastIndexOf(". "),
+                slice.lastIndexOf("! "),
+                slice.lastIndexOf("? "),
+                slice.lastIndexOf(", "),
+                slice.lastIndexOf(' ')
+            ).takeIf { it > maxChunkLen / 3 } ?: maxChunkLen
+            chunks.add(remaining.substring(0, breakIdx).trim())
+            remaining = remaining.substring(breakIdx).trim()
+        }
+        return chunks.filter { it.isNotEmpty() }
+    }
+
+    suspend fun speak(
+        context: Context,
+        text: String,
+        languageTag: String = "id-ID",
+        speechRate: Float = 0.96f,
+        pitch: Float = 1.0f
+    ) = suspendCancellableCoroutine<Unit> { continuation ->
+        val finished = AtomicBoolean(false)
+        val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceAtLeast(1000).coerceAtMost(3500)
+        val chunks = splitIntoSpeechChunks(text, maxLen)
+        if (chunks.isEmpty()) {
+            if (continuation.isActive) continuation.resume(Unit)
+            return@suspendCancellableCoroutine
+        }
+        val finalUtteranceId = "luna_${UUID.randomUUID()}_last"
+
+        fun complete(error: Throwable? = null) {
+            if (finished.compareAndSet(false, true)) {
+                _isSpeaking.value = false
+                if (continuation.isActive) {
+                    if (error == null) continuation.resume(Unit) else continuation.resumeWithException(error)
+                }
+            }
+        }
+
+        continuation.invokeOnCancellation {
+            finished.set(true)
+            stop()
+        }
+
+        ensureEngine(context) { result ->
+            if (finished.get()) return@ensureEngine
+            val tts = result.getOrElse { err ->
+                complete(err)
+                return@ensureEngine
+            }
+            try {
+                selectBestVoice(tts, Locale.forLanguageTag(languageTag))
+                tts.setSpeechRate(speechRate.coerceIn(0.6f, 1.5f))
+                tts.setPitch(pitch.coerceIn(0.7f, 1.4f))
                 tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(id: String?) = Unit
+                    override fun onStart(id: String?) {
+                        if (!finished.get()) _isSpeaking.value = true
+                    }
+
                     override fun onDone(id: String?) {
-                        if (id == utteranceId) finish()
+                        if (id == finalUtteranceId) complete()
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(id: String?) {
-                        if (id == utteranceId) {
-                            finish(IllegalStateException("Android Text-to-Speech gagal memutar suara."))
+                        if (id == finalUtteranceId) {
+                            complete(IllegalStateException("Android Text-to-Speech gagal memutar suara."))
                         }
                     }
 
                     override fun onError(id: String?, errorCode: Int) {
-                        if (id == utteranceId) {
-                            finish(IllegalStateException("Android Text-to-Speech gagal memutar suara ($errorCode)."))
+                        if (id == finalUtteranceId) {
+                            complete(IllegalStateException("Android Text-to-Speech gagal memutar suara ($errorCode)."))
                         }
                     }
                 })
-                val result = tts.speak(
-                    text.replace(Regex("[*_`#~]"), "")
-                        .replace(Regex("\\s+"), " ")
-                        .trim(),
-                    TextToSpeech.QUEUE_FLUSH,
-                    null,
-                    utteranceId
-                )
-                if (result == TextToSpeech.ERROR) {
-                    finish(IllegalStateException("Android Text-to-Speech menolak teks."))
+
+                _isSpeaking.value = true
+                chunks.forEachIndexed { index, chunk ->
+                    val queueMode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                    val uid = if (index == chunks.lastIndex) finalUtteranceId else "luna_${UUID.randomUUID()}_$index"
+                    val res = tts.speak(chunk, queueMode, null, uid)
+                    if (res == TextToSpeech.ERROR) {
+                        complete(IllegalStateException("Android Text-to-Speech menolak teks."))
+                        return@ensureEngine
+                    }
                 }
             } catch (e: Exception) {
-                finish(e)
+                complete(e)
             }
         }
     }
-    engineRef.set(engine)
+
+    fun stop() {
+        _isSpeaking.value = false
+        mainHandler.post {
+            try {
+                engine?.stop()
+            } catch (_: Exception) {
+            }
+        }
+    }
 }
+
+suspend fun speakNaturally(
+    context: Context,
+    text: String,
+    languageTag: String = "id-ID",
+    speechRate: Float = 0.96f,
+    pitch: Float = 1.0f
+) = AndroidTtsController.speak(
+    context = context,
+    text = text,
+    languageTag = languageTag,
+    speechRate = speechRate,
+    pitch = pitch
+)
 
 class ContinuousAudioRecorder(
     private val onAmplitudeChanged: (Float) -> Unit,

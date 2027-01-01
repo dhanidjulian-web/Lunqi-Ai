@@ -190,40 +190,6 @@ fun CharacterCreatorScreen(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            if (viewModel.isGuestMode && form.editingPersonaId.isBlank()) {
-                val reached = customPersonaCount >= GuestLimits.MAX_CUSTOM_PERSONAS
-                Surface(
-                    color = if (reached) {
-                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
-                    } else {
-                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f)
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = if (reached) {
-                                "Slot karakter Mode Tamu penuh ($customPersonaCount/${GuestLimits.MAX_CUSTOM_PERSONAS})."
-                            } else {
-                                "Mode Tamu: $customPersonaCount/${GuestLimits.MAX_CUSTOM_PERSONAS} slot karakter kustom terpakai."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = onOpenDashboard) {
-                            Text("Buka Dashboard")
-                        }
-                    }
-                }
-            }
-
             // One-tap Realistic Persona Profile Generator (AI)
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),

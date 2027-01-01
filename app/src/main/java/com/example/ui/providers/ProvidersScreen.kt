@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
@@ -86,6 +87,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.GuestLimits
 import com.example.data.model.ExternalProviderConfig
 import com.example.data.model.PersonaAssets
+import com.example.data.model.ProviderRole
 import com.example.data.remote.ByokValidationReport
 import com.example.data.remote.DiscoveredModel
 import com.example.data.remote.OpenAiCompatibleClient
@@ -106,6 +108,8 @@ fun ProvidersScreen(
 ) {
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val activeProviderId by viewModel.activeProviderId.collectAsStateWithLifecycle()
+    val roleDefaults by viewModel.roleDefaults.collectAsStateWithLifecycle()
+    val selectedRoleFilter by viewModel.selectedRoleFilter.collectAsStateWithLifecycle()
     val testingProviderId by viewModel.testingProviderId.collectAsStateWithLifecycle()
     val editorTestResult by viewModel.editorTestResult.collectAsStateWithLifecycle()
     val modelProbeResult by viewModel.modelProbeResult.collectAsStateWithLifecycle()
@@ -117,8 +121,14 @@ fun ProvidersScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
     var editingProvider by remember { mutableStateOf<ExternalProviderConfig?>(null) }
+    var isDuplicatingDraft by remember { mutableStateOf(false) }
     var showEditorSheet by remember { mutableStateOf(false) }
     var pickingModelForProvider by remember { mutableStateOf<ExternalProviderConfig?>(null) }
+
+    val displayedProviders = remember(providers, selectedRoleFilter) {
+        if (selectedRoleFilter == null) providers
+        else providers.filter { it.isBuiltInGemini || it.roleEnum() == selectedRoleFilter }
+    }
 
     LaunchedEffect(statusMessage) {
         statusMessage?.let {
@@ -135,6 +145,7 @@ fun ProvidersScreen(
             FloatingActionButton(
                 onClick = {
                     editingProvider = null
+                    isDuplicatingDraft = false
                     viewModel.clearEditorTestState()
                     showEditorSheet = true
                 },
@@ -215,62 +226,70 @@ fun ProvidersScreen(
                 }
             }
 
-            if (isGuestMode) {
-                item {
-                    val customExtCount = providers.count { !it.isBuiltInGemini }
-                    Surface(
-                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.48f),
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Lock,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.tertiary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Mode Tamu: Maksimal ${GuestLimits.MAX_EXTERNAL_PROVIDERS} endpoint BYOK ($customExtCount/${GuestLimits.MAX_EXTERNAL_PROVIDERS}).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer
-                                )
-                            }
-                            TextButton(onClick = onOpenDashboard) {
-                                Text("Buka Dashboard")
-                            }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Slot Model Tanpa Batas (${providers.count { !it.isBuiltInGemini }} endpoint BYOK tersimpan)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Pisahkan model sesuai fungsi: Chat, Thinking, Flash, Image, Video, atau TTS. Gunakan tombol \"+Model\" untuk menduplikasi Base URL & API key router yang sama (Aivoke, Decoder AI, ATM Router, OpenRouter, dll.).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            FilterChip(
+                                selected = selectedRoleFilter == null,
+                                onClick = { viewModel.selectRoleFilter(null) },
+                                label = { Text("Semua (${providers.size})") },
+                                modifier = Modifier.testTag("provider_role_filter_all")
+                            )
+                        }
+                        items(ProviderRole.entries) { role ->
+                            val roleCount = providers.count { !it.isBuiltInGemini && it.roleEnum() == role }
+                            FilterChip(
+                                selected = selectedRoleFilter == role,
+                                onClick = { viewModel.selectRoleFilter(role) },
+                                label = { Text("${role.shortLabel} ($roleCount)") },
+                                modifier = Modifier.testTag("provider_role_filter_${role.name.lowercase()}")
+                            )
                         }
                     }
                 }
             }
 
-            items(providers, key = { it.id }) { provider ->
+            items(displayedProviders, key = { it.id }) { provider ->
+                val pRole = provider.roleEnum()
                 val isActive = provider.id == activeProviderId
+                val isRoleDefault = roleDefaults[pRole] == provider.id
                 val isTesting = testingProviderId == provider.id
                 ProviderCard(
                     provider = provider,
                     isActive = isActive,
+                    isRoleDefault = isRoleDefault,
                     isTesting = isTesting,
-                    onActivate = { viewModel.setActiveProvider(provider.id) },
+                    onActivate = { viewModel.setActiveProviderForRole(pRole, provider.id) },
                     onTest = { viewModel.testSavedProvider(provider) },
                     onBrowseModels = {
                         pickingModelForProvider = provider
                         viewModel.fetchModelsForSavedProvider(provider)
                     },
+                    onDuplicate = {
+                        editingProvider = provider.copy(
+                            id = "",
+                            modelId = "",
+                            lastTestStatus = null,
+                            lastLatencyMs = null
+                        )
+                        isDuplicatingDraft = true
+                        viewModel.clearEditorTestState()
+                        showEditorSheet = true
+                    },
                     onEdit = {
                         editingProvider = provider
+                        isDuplicatingDraft = false
                         viewModel.clearEditorTestState()
                         showEditorSheet = true
                     },
@@ -289,6 +308,7 @@ fun ProvidersScreen(
         ) {
             ByokEditorSheetContent(
                 initial = editingProvider,
+                isDuplicate = isDuplicatingDraft,
                 isCheckingModels = isTestingInEditor,
                 isProbingModel = isProbingModel,
                 endpointResult = editorTestResult,
@@ -302,15 +322,18 @@ fun ProvidersScreen(
                     viewModel.testSelectedModelInEditor(name, url, key, model, temp)
                 },
                 onBack = { showEditorSheet = false },
-                onSave = { name, url, key, model, temp, activate ->
+                onSave = { name, url, key, model, temp, activate, role, note ->
+                    val targetId = if (isDuplicatingDraft) null else editingProvider?.id
                     val saved = viewModel.saveExternalProvider(
-                        existingId = editingProvider?.id,
+                        existingId = targetId,
                         name = name,
                         baseUrl = url,
                         apiKey = key,
                         modelId = model,
                         temperature = temp,
-                        activateImmediately = activate
+                        activateImmediately = activate,
+                        role = role,
+                        note = note
                     )
                     if (saved) {
                         showEditorSheet = false
@@ -353,10 +376,12 @@ fun ProvidersScreen(
 private fun ProviderCard(
     provider: ExternalProviderConfig,
     isActive: Boolean,
+    isRoleDefault: Boolean,
     isTesting: Boolean,
     onActivate: () -> Unit,
     onTest: () -> Unit,
     onBrowseModels: () -> Unit,
+    onDuplicate: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -425,11 +450,30 @@ private fun ProviderCard(
                             )
                         }
                     }
-                    Text(
-                        text = "Model: ${provider.modelId}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = provider.roleEnum().shortLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Text(
+                            text = provider.modelId,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                    }
                     Text(
                         text = provider.baseUrl,
                         style = MaterialTheme.typography.labelSmall,
@@ -437,6 +481,15 @@ private fun ProviderCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (provider.note.isNotBlank()) {
+                        Text(
+                            text = provider.note,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 if (!provider.isBuiltInGemini) {
@@ -468,46 +521,63 @@ private fun ProviderCard(
             Spacer(modifier = Modifier.height(12.dp))
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                val activeLabel = when {
+                    isActive -> "Aktif"
+                    isRoleDefault -> "Default ${provider.roleEnum().shortLabel}"
+                    else -> "Pakai"
+                }
                 Button(
                     onClick = onActivate,
-                    enabled = !isActive,
+                    enabled = !isActive && !isRoleDefault,
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1.1f)
                 ) {
-                    Text(if (isActive) "Aktif" else "Gunakan")
+                    Text(activeLabel, maxLines = 1)
                 }
 
                 if (!provider.isBuiltInGemini) {
                     OutlinedButton(
-                        onClick = onBrowseModels,
+                        onClick = onDuplicate,
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Model", maxLines = 1)
+                        Icon(Icons.Filled.ContentCopy, contentDescription = "Duplicate endpoint for another model", modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text("+Model", maxLines = 1)
+                    }
+
+                    OutlinedButton(
+                        onClick = onBrowseModels,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(0.95f)
+                    ) {
+                        Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text("Cari", maxLines = 1)
                     }
 
                     OutlinedButton(
                         onClick = onTest,
                         enabled = !isTesting,
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                        modifier = Modifier.weight(1f)
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(0.8f)
                     ) {
                         if (isTesting) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                         } else {
-                            Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(Icons.Filled.NetworkCheck, contentDescription = "Test endpoint", modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
                             Text("Uji", maxLines = 1)
                         }
                     }
@@ -520,6 +590,7 @@ private fun ProviderCard(
 @Composable
 fun ByokEditorSheetContent(
     initial: ExternalProviderConfig?,
+    isDuplicate: Boolean = false,
     isCheckingModels: Boolean,
     isProbingModel: Boolean,
     endpointResult: ProviderTestResult?,
@@ -530,13 +601,15 @@ fun ByokEditorSheetContent(
     },
     onCheckAndFetchModels: (String, String, String, String) -> Unit,
     onTestSelectedModel: (String, String, String, String, Float) -> Unit,
-    onSave: (String, String, String, String, Float, Boolean) -> Unit,
+    onSave: (String, String, String, String, Float, Boolean, ProviderRole, String) -> Unit,
     onBack: () -> Unit = {}
 ) {
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var baseUrl by remember { mutableStateOf(initial?.baseUrl ?: "https://api.openai.com/v1") }
     var apiKey by remember { mutableStateOf(initial?.apiKey ?: "") }
     var modelId by remember { mutableStateOf(initial?.modelId ?: "gpt-4o-mini") }
+    var selectedRole by remember { mutableStateOf(initial?.roleEnum() ?: ProviderRole.CHAT) }
+    var note by remember { mutableStateOf(initial?.note ?: "") }
     var temperature by remember { mutableFloatStateOf(initial?.temperature ?: 0.85f) }
     var showKey by remember { mutableStateOf(false) }
     var activateImmediately by remember { mutableStateOf(true) }
@@ -570,25 +643,49 @@ fun ByokEditorSheetContent(
                 )
             }
             Text(
-                text = if (initial == null) "Tambah BYOK OpenAI-Compatible" else "Edit Konfigurasi BYOK",
+                text = when {
+                    isDuplicate -> "Tambah Model Lain dari Router Ini"
+                    initial == null -> "Tambah BYOK OpenAI-Compatible"
+                    else -> "Edit Konfigurasi BYOK"
+                },
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.weight(1f)
             )
         }
 
         Text(
-            text = "1. Pilih Preset atau Isi Endpoint Manual:",
+            text = "1. Fungsi / Kategori Model:",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(ProviderRole.entries) { role ->
+                FilterChip(
+                    selected = selectedRole == role,
+                    onClick = {
+                        selectedRole = role
+                        if (modelId.isBlank()) modelId = role.defaultModelHint
+                    },
+                    label = { Text(role.displayName) },
+                    modifier = Modifier.testTag("byok_role_chip_${role.name.lowercase()}")
+                )
+            }
+        }
+
+        Text(
+            text = "2. Pilih Preset atau Isi Endpoint Manual:",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(PersonaAssets.providerPresets) { preset ->
                 FilterChip(
-                    selected = validation.normalizedBaseUrl == preset.baseUrl,
+                    selected = validation.normalizedBaseUrl == preset.baseUrl && modelId == preset.suggestedModel,
                     onClick = {
                         name = preset.label
                         baseUrl = preset.baseUrl
                         modelId = preset.suggestedModel
+                        selectedRole = preset.defaultRole
                     },
                     label = { Text(preset.label) }
                 )
@@ -598,12 +695,24 @@ fun ByokEditorSheetContent(
         SuggestableOutlinedTextField(
             value = name,
             onValueChange = { name = it },
-            label = "Nama Penyedia *",
-            placeholder = "Contoh: OpenAI / Groq / OpenRouter",
-            staticSuggestions = PersonaAssets.providerPresets.map { it.label },
+            label = "Nama Penyedia / Router *",
+            placeholder = "Contoh: Aivoke / Decoder AI / ATM Router / OpenRouter",
+            staticSuggestions = listOf("Aivoke", "Decoder AI", "ATM Router") + PersonaAssets.providerPresets.map { it.label },
             suggestTag = "provider_name_suggest",
             inputTag = "provider_name_input",
             singleLine = true
+        )
+
+        OutlinedTextField(
+            value = note,
+            onValueChange = { note = it },
+            label = { Text("Catatan (opsional)") },
+            placeholder = { Text("Contoh: Saldo token promo / khusus reasoning / suara") },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("provider_note_input")
         )
 
         SuggestableOutlinedTextField(
@@ -848,7 +957,7 @@ fun ByokEditorSheetContent(
                 onCheckedChange = { activateImmediately = it }
             )
             Text(
-                text = "Jadikan penyedia aktif setelah disimpan",
+                text = "Jadikan default untuk fungsi ${selectedRole.shortLabel}",
                 style = MaterialTheme.typography.bodySmall
             )
         }
@@ -861,7 +970,9 @@ fun ByokEditorSheetContent(
                     apiKey.trim(),
                     modelId.trim(),
                     temperature,
-                    activateImmediately
+                    activateImmediately,
+                    selectedRole,
+                    note
                 )
             },
             enabled = name.isNotBlank() && validation.isValid && modelId.isNotBlank(),
@@ -872,7 +983,7 @@ fun ByokEditorSheetContent(
                 .height(52.dp)
                 .testTag("save_endpoint_button")
         ) {
-            Text("Simpan Endpoint BYOK")
+            Text("Simpan Model ${selectedRole.shortLabel}")
         }
     }
 }
@@ -897,6 +1008,11 @@ fun ByokModelPickerSection(
             if (models.any { it.id.contains("claude", ignoreCase = true) }) add("Claude")
             if (models.any { it.id.contains("gemini", ignoreCase = true) }) add("Gemini")
             if (models.any { it.id.contains("qwen", ignoreCase = true) }) add("Qwen")
+            if (models.any { it.id.contains("r1", ignoreCase = true) || it.id.contains("reason", ignoreCase = true) || it.id.contains("think", ignoreCase = true) }) add("Thinking")
+            if (models.any { it.id.contains("flash", ignoreCase = true) || it.id.contains("mini", ignoreCase = true) || it.id.contains("turbo", ignoreCase = true) }) add("Flash")
+            if (models.any { it.id.contains("image", ignoreCase = true) || it.id.contains("dall", ignoreCase = true) || it.id.contains("flux", ignoreCase = true) }) add("Image")
+            if (models.any { it.id.contains("video", ignoreCase = true) || it.id.contains("sora", ignoreCase = true) || it.id.contains("veo", ignoreCase = true) }) add("Video")
+            if (models.any { it.id.contains("tts", ignoreCase = true) || it.id.contains("speech", ignoreCase = true) || it.id.contains("whisper", ignoreCase = true) }) add("TTS")
             if (models.any { it.id.contains(":free", ignoreCase = true) }) add("Free")
         }
     }
@@ -913,6 +1029,11 @@ fun ByokModelPickerSection(
                 "Claude" -> m.id.contains("claude", true)
                 "Gemini" -> m.id.contains("gemini", true)
                 "Qwen" -> m.id.contains("qwen", true)
+                "Thinking" -> m.id.contains("r1", true) || m.id.contains("reason", true) || m.id.contains("think", true)
+                "Flash" -> m.id.contains("flash", true) || m.id.contains("mini", true) || m.id.contains("turbo", true)
+                "Image" -> m.id.contains("image", true) || m.id.contains("dall", true) || m.id.contains("flux", true)
+                "Video" -> m.id.contains("video", true) || m.id.contains("sora", true) || m.id.contains("veo", true)
+                "TTS" -> m.id.contains("tts", true) || m.id.contains("speech", true) || m.id.contains("whisper", true)
                 "Free" -> m.id.contains(":free", true)
                 else -> true
             }
@@ -967,7 +1088,10 @@ fun ByokModelPickerSection(
             )
 
             if (familyChips.size > 1) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.testTag("byok_model_family_row")
+                ) {
                     items(familyChips) { family ->
                         FilterChip(
                             selected = effectiveFamily == family,

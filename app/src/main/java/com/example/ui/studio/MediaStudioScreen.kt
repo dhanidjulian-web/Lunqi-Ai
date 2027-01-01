@@ -223,31 +223,6 @@ fun MediaStudioScreen(
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            if (viewModel.isGuestMode) {
-                Surface(
-                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Mode Tamu: Sisa ${usageSnapshot.remainingStudioImages}/${GuestLimits.MAX_DAILY_STUDIO_IMAGES} foto hari ini · Ekspor .MP4 khusus Google.",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = onOpenDashboard) {
-                            Text("Dashboard")
-                        }
-                    }
-                }
-            }
-
             // Safety 18+ & Media Routing Strip
             Row(
                 modifier = Modifier.fillMaxWidth(),

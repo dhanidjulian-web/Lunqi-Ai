@@ -163,7 +163,7 @@ class CompanionRepository(
         text: String,
         hasAttachment: Boolean = false,
         attachmentSummary: String? = null,
-        providerLabel: String = "Gemini 4 Hydrogen"
+        providerLabel: String = "Gemini 2.5 Flash"
     ): Result<Unit> = when (session) {
         is AppSession.Guest -> try {
             val cleanText = text.trim().take(16000)
@@ -177,7 +177,7 @@ class CompanionRepository(
                 text = cleanText,
                 hasAttachment = hasAttachment,
                 attachmentSummary = attachmentSummary?.trim()?.take(500)?.ifBlank { null },
-                providerLabel = providerLabel.ifBlank { "Gemini 4 Hydrogen" }.take(100),
+                providerLabel = providerLabel.ifBlank { "Gemini 2.5 Flash" }.take(100),
                 createdAtMs = System.currentTimeMillis()
             )
             localDb.messageDao().insert(msgEntity)

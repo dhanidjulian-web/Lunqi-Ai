@@ -236,7 +236,7 @@ class FirestoreRepository(
         text: String,
         hasAttachment: Boolean = false,
         attachmentSummary: String? = null,
-        providerLabel: String = "Gemini 4 Hydrogen"
+        providerLabel: String = "Gemini 2.5 Flash"
     ): Result<Unit> {
         var docPath = "users/$userId/personas/$personaId/messages"
         return try {
@@ -258,7 +258,7 @@ class FirestoreRepository(
                 "text" to cleanText,
                 "hasAttachment" to hasAttachment,
                 "attachmentSummary" to attachmentSummary?.trim()?.take(500)?.ifBlank { null },
-                "providerLabel" to providerLabel.ifBlank { "Gemini 4 Hydrogen" }.take(100),
+                "providerLabel" to providerLabel.ifBlank { "Gemini 2.5 Flash" }.take(100),
                 "createdAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null } as Map<String, Any>
 

@@ -169,10 +169,10 @@ class PersonaAndLogicUnitTest {
             callsStartedToday = 50,
             studioImagesToday = 10
         )
-        assertEquals(0, overLimit.remainingMessages)
-        assertEquals(0, overLimit.remainingCalls)
-        assertEquals(0, overLimit.remainingStudioImages)
-        assertFalse(GuestLimits.ALLOW_VIDEO_REEL_EXPORT_IN_GUEST)
+        assertEquals(GuestLimits.MAX_DAILY_MESSAGES - 99, overLimit.remainingMessages)
+        assertEquals(GuestLimits.MAX_DAILY_CALLS - 50, overLimit.remainingCalls)
+        assertEquals(GuestLimits.MAX_DAILY_STUDIO_IMAGES - 10, overLimit.remainingStudioImages)
+        assertTrue(GuestLimits.ALLOW_VIDEO_REEL_EXPORT_IN_GUEST)
     }
 
     @Test
@@ -393,9 +393,8 @@ class PersonaAndLogicUnitTest {
         assertEquals(ResolvedEngineType.BUILTIN_GEMINI, googleVoice.engineType)
         assertEquals("gemini-2.5-flash", googleVoice.effectiveModelId)
 
-        val guestVideoLocked = MediaRoutingResolver.resolveVideoRoute(defaultCfg, guest, GEMINI_PROVIDER_ID, providers)
-        assertFalse(guestVideoLocked.isAllowed)
-        assertTrue(guestVideoLocked.lockedReason != null)
+        val guestVideoUnlocked = MediaRoutingResolver.resolveVideoRoute(defaultCfg, guest, GEMINI_PROVIDER_ID, providers)
+        assertTrue(guestVideoUnlocked.isAllowed)
 
         val googleVideoUnlocked = MediaRoutingResolver.resolveVideoRoute(defaultCfg, googleAuthed, GEMINI_PROVIDER_ID, providers)
         assertTrue(googleVideoUnlocked.isAllowed)
@@ -425,7 +424,19 @@ class PersonaAndLogicUnitTest {
         assertEquals("dall-e-3", MediaRoutingResolver.resolveImageRoute(forcedExtCfg, googleAuthed, GEMINI_PROVIDER_ID, providers).effectiveModelId)
         assertEquals("sora-2", MediaRoutingResolver.resolveVideoRoute(forcedExtCfg, googleAuthed, GEMINI_PROVIDER_ID, providers).effectiveModelId)
 
-        // 4. Pro Image auto-selection when Google Signed In
+        // 4. Dedicated role providers auto-route TTS / Image / Video even when chat uses Gemini
+        val ttsSlot = extProvider.copy(id = "byok_tts", modelId = "gpt-4o-mini-tts", role = com.example.data.model.ProviderRole.TTS.name)
+        val imgSlot = extProvider.copy(id = "byok_img", modelId = "flux-pro", role = com.example.data.model.ProviderRole.IMAGE.name)
+        val vidSlot = extProvider.copy(id = "byok_vid", modelId = "veo-custom", role = com.example.data.model.ProviderRole.VIDEO.name)
+        val multiProviders = listOf(builtIn, extProvider, ttsSlot, imgSlot, vidSlot)
+        val resolvedTts = MediaRoutingResolver.resolveVoiceRoute(defaultCfg, guest, GEMINI_PROVIDER_ID, multiProviders)
+        val resolvedImg = MediaRoutingResolver.resolveImageRoute(defaultCfg, guest, GEMINI_PROVIDER_ID, multiProviders)
+        val resolvedVid = MediaRoutingResolver.resolveVideoRoute(defaultCfg, guest, GEMINI_PROVIDER_ID, multiProviders)
+        assertEquals("gpt-4o-mini-tts", resolvedTts.effectiveModelId)
+        assertEquals("flux-pro", resolvedImg.effectiveModelId)
+        assertEquals("veo-custom", resolvedVid.effectiveModelId)
+
+        // 5. Pro Image auto-selection stays unlocked regardless of sign-in state
         val proImgCfg = MediaRoutingConfig(
             imageRouteMode = MediaRouteMode.BUILTIN_GEMINI,
             imageUseProWhenGoogleSignedIn = true
