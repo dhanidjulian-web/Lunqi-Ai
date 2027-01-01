@@ -31,7 +31,7 @@ jobs:
           else
             echo "Creating default placeholder google-services.json..."
             mkdir -p app
-            printf '{\n  "project_info": {\n    "project_number": "1234567890",\n    "project_id": "luna-ai-companion"\n  },\n  "client": [\n    {\n      "client_info": {\n        "mobilesdk_app_id": "1:1234567890:android:abcdef",\n        "android_client_info": {\n          "package_name": "com.aistudio.lunapersona.kxmrzt"\n        }\n      },\n      "api_key": [\n        {\n          "current_key": "AIzaSyDummyKeyForTestingOnly"\n        }\n      ]\n    }\n  ],\n  "configuration_version": "1"\n}' > app/google-services.json
+            printf '{\n  "project_info": {\n    "project_number": "1234567890",\n    "project_id": "luna-ai-companion"\n  },\n  "client": [\n    {\n      "client_info": {\n        "mobilesdk_app_id": "1:1234567890:android:abcdef",\n        "android_client_info": {\n          "package_name": "com.aistudio.lunapersona.kxmrzt"\n        }\n      },\n      "api_key": [\n        {\n          "current_key": "AIzaSyDummyKeyForTestingOnly"\n        }\n      ],\n      "oauth_client": [\n        {\n          "client_id": "1234567890-placeholder.apps.googleusercontent.com",\n          "client_type": 3\n        }\n      ]\n    }\n  ],\n  "configuration_version": "1"\n}' > app/google-services.json
             echo "Generated default google-services.json successfully."
           fi
 
