@@ -446,7 +446,7 @@ fun VideoCallScreen(
                                 capture.takePicture(
                                     output,
                                     ContextCompat.getMainExecutor(context),
-                                    object : ImageCapture.OnImageSavedCallback() {
+                                    object : ImageCapture.OnImageSavedCallback {
                                         override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                                             val bitmap: Bitmap? = try {
                                                 BitmapFactory.decodeFile(
