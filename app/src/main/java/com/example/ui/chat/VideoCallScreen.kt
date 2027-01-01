@@ -2,6 +2,7 @@ package com.example.ui.chat
 
 import android.Manifest
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -9,7 +10,6 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
-import androidx.camera.core.toBitmap
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.RepeatMode
@@ -436,22 +436,35 @@ fun VideoCallScreen(
                                     return@IconButton
                                 }
                                 statusNotice = null
+                                val frameFile = try {
+                                    File.createTempFile("luna_video_frame_", ".jpg", context.cacheDir)
+                                } catch (e: Exception) {
+                                    statusNotice = e.localizedMessage ?: "Gagal menyiapkan penyimpanan frame."
+                                    return@IconButton
+                                }
+                                val output = ImageCapture.OutputFileOptions.Builder(frameFile).build()
                                 capture.takePicture(
+                                    output,
                                     ContextCompat.getMainExecutor(context),
-                                    object : ImageCapture.OnImageCapturedCallback() {
-                                        override fun onCaptureSuccess(image: androidx.camera.core.ImageProxy) {
+                                    object : ImageCapture.OnImageSavedCallback() {
+                                        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                                             val bitmap: Bitmap? = try {
-                                                image.toBitmap()
+                                                BitmapFactory.decodeFile(
+                                                    frameFile.absolutePath,
+                                                    BitmapFactory.Options().apply { inSampleSize = 2 }
+                                                )
                                             } catch (e: Exception) {
                                                 statusNotice = e.localizedMessage ?: "Gagal membaca frame kamera."
                                                 null
                                             } finally {
-                                                image.close()
+                                                frameFile.delete()
                                             }
-                                            bitmap?.let {
+                                            if (bitmap == null) {
+                                                statusNotice = "Frame kamera kosong atau tidak dapat dibaca."
+                                            } else {
                                                 viewModel.sendMessage(
                                                     userText = "Lihat aku lewat video call ini sekarang! Beri komentar hangat dan natural.",
-                                                    imageBitmap = it,
+                                                    imageBitmap = bitmap,
                                                     attachmentLabel = "Video call snapshot",
                                                     speakReplyAutomatically = true
                                                 )
@@ -459,6 +472,7 @@ fun VideoCallScreen(
                                         }
 
                                         override fun onError(exception: ImageCaptureException) {
+                                            frameFile.delete()
                                             statusNotice = exception.localizedMessage
                                                 ?: "Gagal mengambil gambar dari kamera."
                                         }
