@@ -438,11 +438,6 @@ class MediaStudioViewModel(
         val nsfwActive = currentSafety.isEffectiveNsfwActive
         val imageRoute = resolvedImageRoute.value
 
-        if (!imageRoute.isAllowed && imageRoute.lockedReason != null) {
-            _uiState.update { it.copy(upgradePromptMessage = imageRoute.lockedReason) }
-            return
-        }
-
         val fullPrompt = buildString {
             append(rawPrompt)
             append(". Visual style: ")
@@ -542,10 +537,6 @@ class MediaStudioViewModel(
         val prefix = displayName.lowercase().replace(Regex("[^a-z0-9]"), "_")
 
         val isExternalMode = videoRoute.engineType == ResolvedEngineType.EXTERNAL_BYOK && videoRoute.provider != null
-        if (!isExternalMode && !videoRoute.isAllowed && videoRoute.lockedReason != null) {
-            _uiState.update { it.copy(upgradePromptMessage = videoRoute.lockedReason) }
-            return
-        }
         if (!isExternalMode && framesToRender.isEmpty()) {
             _uiState.update { it.copy(statusNotice = "Buat atau pilih minimal 1 gambar terlebih dahulu sebelum ekspor video.") }
             return
@@ -589,15 +580,6 @@ class MediaStudioViewModel(
                     } catch (extErr: Exception) {
                         val canFallbackLocal = videoRoute.fallbackAllowed && framesToRender.isNotEmpty()
                         if (!canFallbackLocal) {
-                            if (videoRoute.lockedReason != null) {
-                                _uiState.update {
-                                    it.copy(
-                                        isExportingVideo = false,
-                                        upgradePromptMessage = "${extErr.localizedMessage}. ${videoRoute.lockedReason}"
-                                    )
-                                }
-                                return@launch
-                            }
                             throw extErr
                         }
                         Log.w(TAG, "External /videos/generations failed, falling back to local H.264 reel: ${extErr.message}")

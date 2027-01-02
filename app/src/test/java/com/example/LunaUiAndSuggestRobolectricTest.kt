@@ -48,8 +48,10 @@ import com.example.data.remote.DiscoveredModel
 import com.example.data.remote.OpenAiCompatibleClient
 import com.example.data.remote.ProviderTestResult
 import com.example.data.repository.AppSession
+import com.example.data.local.CharacterMemoryMode
 import com.example.ui.companions.CorePersonaCatalogContent
 import com.example.ui.components.AgeVerificationDialog
+import com.example.ui.components.CharacterMemorySettingsCard
 import com.example.ui.components.CharacterSpecContent
 import com.example.ui.components.MediaRoutingConfigCard
 import com.example.ui.components.SafetyUnfilteredCard
@@ -978,6 +980,42 @@ class LunaUiAndSuggestRobolectricTest {
         assertEquals(1, specBackClicks)
         assertEquals(1, corePickerBackClicks)
         assertEquals(1, byokBackClicks)
+    }
+
+    @Test
+    fun `character memory settings card toggles mutually exclusively between centralized and individual`() {
+        val currentMode = mutableStateOf(CharacterMemoryMode.INDIVIDUAL)
+
+        composeRule.setContent {
+            LunaTheme {
+                CharacterMemorySettingsCard(
+                    memoryMode = currentMode.value,
+                    onSelectMemoryMode = { currentMode.value = it }
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("memory_mode_settings_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("individual_memory_switch").assertIsOn()
+        composeRule.onNodeWithTag("centralized_memory_switch").assertIsOff()
+        composeRule.onNodeWithTag("memory_mode_active_badge").assertTextContains("Individual")
+
+        // Enabling Centralized automatically disables Individual
+        composeRule.onNodeWithTag("centralized_memory_switch").performClick()
+        composeRule.waitForIdle()
+        assertEquals(CharacterMemoryMode.CENTRALIZED, currentMode.value)
+        composeRule.onNodeWithTag("centralized_memory_switch").assertIsOn()
+        composeRule.onNodeWithTag("individual_memory_switch").assertIsOff()
+        composeRule.onNodeWithTag("memory_mode_active_badge").assertTextContains("Terpusat")
+
+        // Enabling Individual automatically disables Centralized
+        composeRule.onNodeWithTag("individual_memory_switch").performClick()
+        composeRule.waitForIdle()
+        assertEquals(CharacterMemoryMode.INDIVIDUAL, currentMode.value)
+        composeRule.onNodeWithTag("individual_memory_switch").assertIsOn()
+        composeRule.onNodeWithTag("centralized_memory_switch").assertIsOff()
+        composeRule.onNodeWithTag("memory_mode_active_badge").assertTextContains("Individual")
     }
 }
 

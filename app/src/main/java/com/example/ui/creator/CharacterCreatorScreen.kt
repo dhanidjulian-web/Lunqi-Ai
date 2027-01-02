@@ -74,6 +74,7 @@ import coil.request.ImageRequest
 import com.example.data.local.GuestLimits
 import com.example.data.model.PersonaAssets
 import com.example.data.model.PersonaCategory
+import com.example.ui.components.CharacterMemorySettingsCard
 import com.example.ui.components.CorePersonaPickerSheetContent
 import com.example.ui.components.PersonaAvatar
 import com.example.ui.components.SuggestableOutlinedTextField
@@ -680,6 +681,12 @@ fun CharacterCreatorScreen(
                     )
                 }
             }
+
+            CharacterMemorySettingsCard(
+                memoryMode = safetyState.memoryMode,
+                onSelectMemoryMode = viewModel::setCharacterMemoryMode,
+                modifier = Modifier.fillMaxWidth()
+            )
 
             Text(
                 text = "Penyedia AI Pilihan untuk Karakter Ini",

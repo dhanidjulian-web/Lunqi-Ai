@@ -115,6 +115,21 @@ data class ChatMessage(
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class UserProfile(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String? = null,
+    val email: String? = null,
+    val photoUrl: String? = null,
+    val authProviders: List<String> = emptyList(),
+    val emailVerified: Boolean = false,
+    @ServerTimestamp val lastSyncedAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 enum class ProviderRole(
     val displayName: String,
     val shortLabel: String,

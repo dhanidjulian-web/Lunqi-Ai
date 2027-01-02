@@ -53,4 +53,33 @@ object PersonaLongTermMemoryManager {
             lastInteractionTimeMs = lastTime
         )
     }
+
+    /**
+     * Builds a compact system-prompt block describing recent shared memories across other personas
+     * when [CharacterMemoryMode.CENTRALIZED] is active. Returns null in [CharacterMemoryMode.INDIVIDUAL].
+     */
+    fun synthesizeCentralizedMemoryContext(
+        mode: CharacterMemoryMode,
+        activePersonaId: String,
+        allMessages: List<ChatMessage>,
+        personaNamesById: Map<String, String>,
+        maxTurns: Int = 12
+    ): String? {
+        if (mode != CharacterMemoryMode.CENTRALIZED) return null
+        val otherMessages = allMessages
+            .filter { it.personaId != activePersonaId && it.text.isNotBlank() }
+            .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+            .takeLast(maxTurns)
+        if (otherMessages.isEmpty()) return null
+
+        val snippets = otherMessages.joinToString("\n") { msg ->
+            val pName = personaNamesById[msg.personaId]?.takeIf { it.isNotBlank() } ?: "Karakter Lain"
+            val speaker = if (msg.role == "user") "User (ke $pName)" else pName
+            "- $speaker: ${msg.text.trim().replace("\n", " ").take(140)}"
+        }
+        return "[MEMORI TERPUSAT LINTAS KARAKTER AKTIF]\n" +
+            "Berikut jejak interaksi terbaru dari karakter lain yang boleh kamu ingat secara natural:\n" +
+            snippets
+    }
 }
+

@@ -216,3 +216,85 @@ test("Chat messages require existing parent persona, valid role, and reject upda
 
   await assertSucceeds(msgsRef.doc("m1").delete());
 });
+
+function validUserProfilePayload(uid, overrides = {}) {
+  const now = new Date(Date.now() - 5000);
+  return {
+    userId: uid,
+    displayName: "Julian",
+    email: "julian@example.com",
+    photoUrl: "https://example.com/avatar.jpg",
+    authProviders: ["google.com"],
+    emailVerified: true,
+    lastSyncedAt: now,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+test("User profile: owner can create, get, partial-update, delete; list & cross-user access denied", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Unauthenticated denied
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).set(validUserProfilePayload(ALICE_UID))
+  );
+
+  // Listing /users is always denied (PII isolation)
+  await assertFails(aliceDb.collection("users").get());
+
+  // Owner create & get succeed
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set(validUserProfilePayload(ALICE_UID))
+  );
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).get());
+
+  // Cross-user get/update/delete denied
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      displayName: "Hijacked",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).delete());
+
+  // Owner partial update succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      lastSyncedAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject ghost field / role escalation
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      isAdmin: true,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject immutable createdAt modification
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      createdAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject future timestamp
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      lastSyncedAt: new Date(Date.now() + 60000),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).delete());
+});
+

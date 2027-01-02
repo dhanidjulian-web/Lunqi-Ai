@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.WavAudioPlayer
+import com.example.data.local.CharacterMemoryMode
 import com.example.data.local.CorePersonaCatalogRepository
 import com.example.data.local.CorePersonaEntry
 import com.example.data.local.GuestLimits
@@ -261,6 +262,12 @@ class CharacterCreatorViewModel(
                 existing.add(trait)
             }
             current.copy(personality = existing.joinToString(", "))
+        }
+    }
+
+    fun setCharacterMemoryMode(mode: CharacterMemoryMode) {
+        viewModelScope.launch {
+            safetyPrefs?.setCharacterMemoryMode(mode)
         }
     }
 

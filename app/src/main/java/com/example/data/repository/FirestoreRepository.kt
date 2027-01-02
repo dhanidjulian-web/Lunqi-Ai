@@ -5,6 +5,7 @@ import com.example.R
 import com.example.data.model.ChatMessage
 import com.example.data.model.Persona
 import com.example.data.model.StarterPersonas
+import com.example.data.model.UserProfile
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -35,6 +36,88 @@ class FirestoreRepository(
     private fun requireUserId(): String =
         auth.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+
+    suspend fun getUserProfile(userId: String): Result<UserProfile?> {
+        val docPath = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val snap = db.collection("users").document(uid).get().await()
+            Result.success(
+                snap.toObject(
+                    UserProfile::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveOrUpdateUserProfile(
+        userId: String,
+        displayName: String?,
+        email: String?,
+        photoUrl: String?,
+        authProviders: List<String>,
+        emailVerified: Boolean,
+        markSynced: Boolean = false
+    ): Result<Unit> {
+        val docPath = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val docRef = db.collection("users").document(uid)
+            val existing = docRef.get().await()
+            val cleanProviders = authProviders
+                .map { it.trim().take(64) }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(10)
+            val cleanName = displayName?.trim()?.take(120)?.ifBlank { null }
+            val cleanEmail = email?.trim()?.take(160)?.ifBlank { null }
+            val cleanPhoto = photoUrl?.trim()?.take(500)?.ifBlank { null }
+
+            if (!existing.exists()) {
+                val createPayload = mutableMapOf<String, Any?>(
+                    "userId" to uid,
+                    "displayName" to cleanName,
+                    "email" to cleanEmail,
+                    "photoUrl" to cleanPhoto,
+                    "authProviders" to cleanProviders,
+                    "emailVerified" to emailVerified,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (markSynced) {
+                    createPayload["lastSyncedAt"] = FieldValue.serverTimestamp()
+                }
+                docRef.set(createPayload.filterValues { it != null } as Map<String, Any>).await()
+            } else {
+                val updatePayload = mutableMapOf<String, Any?>(
+                    "displayName" to cleanName,
+                    "email" to cleanEmail,
+                    "photoUrl" to cleanPhoto,
+                    "authProviders" to cleanProviders,
+                    "emailVerified" to emailVerified,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (markSynced) {
+                    updatePayload["lastSyncedAt"] = FieldValue.serverTimestamp()
+                }
+                docRef.update(updatePayload.filterValues { it != null } as Map<String, Any>).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
 
     fun observePersonas(userId: String): Flow<List<Persona>> = flow {
         val uid = requireUserId()
@@ -250,6 +333,70 @@ class FirestoreRepository(
                 .collection("personas").document(personaId)
                 .collection("messages").document()
             docPath = docRef.path
+
+            val payload = mapOf(
+                "userId" to uid,
+                "personaId" to personaId,
+                "role" to role,
+                "text" to cleanText,
+                "hasAttachment" to hasAttachment,
+                "attachmentSummary" to attachmentSummary?.trim()?.take(500)?.ifBlank { null },
+                "providerLabel" to providerLabel.ifBlank { "Gemini 2.5 Flash" }.take(100),
+                "createdAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null } as Map<String, Any>
+
+            docRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun listMessageIds(userId: String, personaId: String): Result<Set<String>> {
+        val path = "users/$userId/personas/$personaId/messages"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val snap = db.collection("users").document(uid)
+                .collection("personas").document(personaId)
+                .collection("messages")
+                .get()
+                .await()
+            Result.success(snap.documents.map { it.id }.toSet())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addMessageWithId(
+        userId: String,
+        personaId: String,
+        messageId: String,
+        role: String,
+        text: String,
+        hasAttachment: Boolean = false,
+        attachmentSummary: String? = null,
+        providerLabel: String = "Gemini 2.5 Flash"
+    ): Result<Unit> {
+        val safeId = messageId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120)
+            .ifBlank { "msg_${System.currentTimeMillis()}" }
+        val docPath = "users/$userId/personas/$personaId/messages/$safeId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val cleanText = text.trim().take(16000)
+            require(cleanText.isNotEmpty()) { "Message text cannot be empty." }
+            require(role == "user" || role == "model") { "Invalid message role: $role" }
+
+            val docRef = db.collection("users").document(uid)
+                .collection("personas").document(personaId)
+                .collection("messages").document(safeId)
 
             val payload = mapOf(
                 "userId" to uid,

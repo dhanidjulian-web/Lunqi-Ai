@@ -35,12 +35,20 @@ jobs:
             echo "Generated default google-services.json successfully."
           fi
 
-      - name: Generate debug keystore
+      - name: Setup debug keystore
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
         run: |
-          keytool -genkeypair -v -keystore debug.keystore \
-            -storepass android -keypass android -alias androiddebugkey \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
+            echo "$DEBUG_KEYSTORE_B64" | base64 -d > debug.keystore
+            echo "Restored registered debug.keystore from secret."
+          else
+            echo "No DEBUG_KEYSTORE_B64 secret set; generating ephemeral debug.keystore..."
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -keypass android -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
 
       - uses: gradle/actions/setup-gradle@v4
 

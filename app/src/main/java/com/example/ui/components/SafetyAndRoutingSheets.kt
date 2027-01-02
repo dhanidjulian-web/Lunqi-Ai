@@ -492,7 +492,7 @@ fun MediaRoutingConfigCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Status Akun: ${voiceResolved.accountStatusLabel}",
+                        text = "Status Akses: ${voiceResolved.accountStatusLabel}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -536,25 +536,6 @@ fun MediaRoutingConfigCard(
                 onModelChange = { m -> onUpdateRouting { it.copy(imageExternalModel = m) } }
             )
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = "Pakai Gemini 3 Pro Image otomatis saat Login Google",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
-                )
-                Switch(
-                    checked = routing.imageUseProWhenGoogleSignedIn,
-                    onCheckedChange = { checked ->
-                        onUpdateRouting { it.copy(imageUseProWhenGoogleSignedIn = checked) }
-                    }
-                )
-            }
-
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
             // Video Routing
@@ -575,25 +556,6 @@ fun MediaRoutingConfigCard(
             )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = "Batasi fitur opsional saat konektor cloud belum aktif (nonaktif default)",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.weight(1f)
-                )
-                Switch(
-                    checked = routing.respectGoogleAccountLimits,
-                    onCheckedChange = { checked ->
-                        onUpdateRouting { it.copy(respectGoogleAccountLimits = checked) }
-                    },
-                    modifier = Modifier.testTag("respect_google_limits_switch")
-                )
-            }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,

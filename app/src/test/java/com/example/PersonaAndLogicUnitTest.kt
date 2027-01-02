@@ -1,12 +1,15 @@
 package com.example
 
 import com.example.data.local.AgeVerificationPolicy
+import com.example.data.local.CharacterMemoryMode
 import com.example.data.local.CorePersonaCatalogParser
 import com.example.data.local.CorePersonaGroup
 import com.example.data.local.MediaRouteMode
 import com.example.data.local.MediaRoutingConfig
 import com.example.data.local.MediaRoutingResolver
+import com.example.data.local.PersonaLongTermMemoryManager
 import com.example.data.local.ResolvedEngineType
+import com.example.data.model.ChatMessage
 import com.example.data.model.GEMINI_PROVIDER_ID
 import java.io.File
 import java.util.Calendar
@@ -25,6 +28,8 @@ import com.example.ui.creator.CreatorFormState
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -443,6 +448,38 @@ class PersonaAndLogicUnitTest {
         )
         assertEquals("gemini-2.5-flash", MediaRoutingResolver.resolveImageRoute(proImgCfg, googleAuthed, GEMINI_PROVIDER_ID, providers).effectiveModelId)
         assertEquals("gemini-2.5-flash", MediaRoutingResolver.resolveImageRoute(proImgCfg, guest, GEMINI_PROVIDER_ID, providers).effectiveModelId)
+    }
+
+    @Test
+    fun `character memory mode synthesis isolates individual mode and shares other personas in centralized mode`() {
+        val messages = listOf(
+            ChatMessage(id = "m1", personaId = "luna", role = "user", text = "Obrolan khusus Luna"),
+            ChatMessage(id = "m2", personaId = "aira", role = "user", text = "Besok meeting produk jam 9"),
+            ChatMessage(id = "m3", personaId = "aira", role = "model", text = "Siap, sudah dicatat agenda meeting produk.")
+        )
+        val names = mapOf("luna" to "Luna", "aira" to "Aira")
+
+        assertEquals(CharacterMemoryMode.INDIVIDUAL, CharacterMemoryMode.fromRaw(null))
+        assertEquals(CharacterMemoryMode.CENTRALIZED, CharacterMemoryMode.fromRaw("CENTRALIZED"))
+
+        val individualCtx = PersonaLongTermMemoryManager.synthesizeCentralizedMemoryContext(
+            mode = CharacterMemoryMode.INDIVIDUAL,
+            activePersonaId = "luna",
+            allMessages = messages,
+            personaNamesById = names
+        )
+        assertNull(individualCtx)
+
+        val centralizedCtx = PersonaLongTermMemoryManager.synthesizeCentralizedMemoryContext(
+            mode = CharacterMemoryMode.CENTRALIZED,
+            activePersonaId = "luna",
+            allMessages = messages,
+            personaNamesById = names
+        )
+        assertNotNull(centralizedCtx)
+        assertTrue(centralizedCtx!!.contains("Aira"))
+        assertTrue(centralizedCtx.contains("Besok meeting produk jam 9"))
+        assertFalse(centralizedCtx.contains("Obrolan khusus Luna"))
     }
 }
 

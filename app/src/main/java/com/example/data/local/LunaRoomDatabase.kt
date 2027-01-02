@@ -161,6 +161,12 @@ interface LocalMessageDao {
     @Query("SELECT * FROM local_messages WHERE personaId = :personaId ORDER BY createdAtMs ASC")
     fun observeByPersona(personaId: String): Flow<List<LocalMessageEntity>>
 
+    @Query("SELECT * FROM local_messages ORDER BY createdAtMs ASC")
+    suspend fun getAllOnce(): List<LocalMessageEntity>
+
+    @Query("SELECT COUNT(*) FROM local_messages")
+    suspend fun countAll(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: LocalMessageEntity)
 

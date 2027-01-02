@@ -50,7 +50,7 @@ fun UpgradeToDashboardDialog(
                         contentDescription = "Back"
                     )
                 }
-                Text("Batas Mode Tamu Tercapai")
+                Text("Informasi Akses Aplikasi")
             }
         },
         text = { Text(message) },

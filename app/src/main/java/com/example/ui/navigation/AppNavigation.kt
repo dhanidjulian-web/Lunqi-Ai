@@ -30,12 +30,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -51,6 +55,7 @@ import androidx.navigation.navArgument
 import com.example.R
 import com.example.audio.WavAudioPlayer
 import android.content.Context
+import com.example.data.local.AccountSessionCache
 import com.example.data.local.CorePersonaCatalogRepository
 import com.example.data.local.GuestQuotaManager
 import com.example.data.local.LunaRoomDatabase
@@ -61,6 +66,7 @@ import com.example.data.remote.OpenAiCompatibleClient
 import com.example.data.repository.AppSession
 import com.example.data.repository.CompanionRepository
 import com.example.data.repository.FirestoreRepository
+import com.example.ui.auth.attemptAutoSignIn
 import com.example.ui.chat.ChatScreen
 import com.example.ui.chat.ChatViewModel
 import com.example.ui.chat.VideoCallScreen
@@ -172,17 +178,43 @@ internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
 fun AppNavigation(
     auth: FirebaseAuth = Firebase.auth
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    var attemptedSilentRestore by remember { mutableStateOf(false) }
+
     val currentUser by auth.authStateFlow()
         .collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
 
+    // Attempt silent Google Sign-In once on cold launch if not yet signed in.
+    LaunchedEffect(Unit) {
+        if (!attemptedSilentRestore && auth.currentUser == null) {
+            attemptedSilentRestore = true
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = {},
+                onUnauthenticated = {},
+                scope = scope
+            )
+        }
+    }
+
     val session: AppSession = if (user == null) {
         AppSession.Guest
     } else {
+        val providers = user.providerData
+            .map { it.providerId }
+            .filter { it.isNotBlank() && it != "firebase" }
+            .distinct()
         AppSession.Authenticated(
             uid = user.uid,
             displayName = user.displayName,
-            email = user.email
+            email = user.email,
+            photoUrl = user.photoUrl?.toString(),
+            authProviders = providers.ifEmpty { listOf("google.com") },
+            emailVerified = user.isEmailVerified
         )
     }
 
@@ -214,6 +246,7 @@ private fun MainAppShell(session: AppSession) {
     val providerVault = remember(appContext) { ProviderVaultRepository(appContext) }
     val coreCatalog = remember(appContext) { CorePersonaCatalogRepository(appContext) }
     val safetyPrefs = remember(appContext) { UserSafetyAndMediaPreferences(appContext) }
+    val accountCache = remember(appContext) { AccountSessionCache(appContext) }
     val localDb = remember(appContext) { LunaRoomDatabase.getInstance(appContext) }
     val firestoreRepo = remember(appContext) {
         val db = FirebaseFirestore.getInstance(appContext.getString(R.string.firestore_database_id))
@@ -226,6 +259,25 @@ private fun MainAppShell(session: AppSession) {
             session = session,
             coreCatalog = coreCatalog
         )
+    }
+
+    // Automatically persist account metadata locally & sync profile + local data to Firestore on sign-in.
+    LaunchedEffect(session) {
+        val authSession = session as? AppSession.Authenticated ?: return@LaunchedEffect
+        accountCache.saveSignedInMetadata(
+            uid = authSession.uid,
+            displayName = authSession.displayName,
+            email = authSession.email,
+            photoUrl = authSession.photoUrl,
+            authProviders = authSession.authProviders,
+            emailVerified = authSession.emailVerified
+        )
+        companionRepository.syncLocalDataToCloud().onSuccess { summary ->
+            accountCache.recordSyncCompleted(
+                personasSynced = summary.personasSynced,
+                messagesSynced = summary.messagesSynced
+            )
+        }
     }
 
     val sessionId = session.effectiveUserId
@@ -525,7 +577,8 @@ private fun MainAppShell(session: AppSession) {
                             onOpenMediaStudio = {
                                 navController.navigate(AppRoutes.mediaStudioRoute())
                             },
-                            safetyPrefs = safetyPrefs
+                            safetyPrefs = safetyPrefs,
+                            accountCache = accountCache
                         )
                     }
 

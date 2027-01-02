@@ -21,7 +21,10 @@ sealed interface AppSession {
     data class Authenticated(
         val uid: String,
         val displayName: String? = null,
-        val email: String? = null
+        val email: String? = null,
+        val photoUrl: String? = null,
+        val authProviders: List<String> = emptyList(),
+        val emailVerified: Boolean = false
     ) : AppSession
 
     val isGuest: Boolean
@@ -214,41 +217,162 @@ class CompanionRepository(
 
     suspend fun countLocalCustomPersonas(): Int = localDb.personaDao().countCustomPersonas()
 
-    suspend fun syncGuestCustomPersonasToCloud(): Result<Int> {
+    suspend fun countLocalMessages(): Int = localDb.messageDao().countAll()
+
+    suspend fun getAllMessagesOnce(personaIds: List<String> = emptyList()): List<ChatMessage> = when (session) {
+        is AppSession.Guest -> try {
+            localDb.messageDao().getAllOnce().map { it.toChatMessage() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        is AppSession.Authenticated -> try {
+            val authUid = session.uid
+            val targetIds = if (personaIds.isNotEmpty()) {
+                personaIds
+            } else {
+                firestoreRepository.observePersonas(authUid).first().map { it.id }
+            }
+            targetIds.flatMap { pid ->
+                runCatching {
+                    firestoreRepository.observeMessages(authUid, pid).first()
+                }.getOrDefault(emptyList())
+            }.sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun saveAuthenticatedAccountProfile(markSynced: Boolean = false): Result<Unit> {
         val authSession = session as? AppSession.Authenticated
-            ?: return Result.failure(IllegalStateException("Masuk dengan Google terlebih dahulu untuk sinkronisasi ke Cloud."))
+            ?: return Result.failure(IllegalStateException("Masuk dengan akun terlebih dahulu."))
+        return firestoreRepository.saveOrUpdateUserProfile(
+            userId = authSession.uid,
+            displayName = authSession.displayName,
+            email = authSession.email,
+            photoUrl = authSession.photoUrl,
+            authProviders = authSession.authProviders,
+            emailVerified = authSession.emailVerified,
+            markSynced = markSynced
+        )
+    }
+
+    suspend fun syncLocalDataToCloud(): Result<CloudSyncSummary> {
+        val authSession = session as? AppSession.Authenticated
+            ?: return Result.failure(IllegalStateException("Masuk dengan Google/GitHub terlebih dahulu untuk sinkronisasi ke Cloud."))
 
         return try {
+            // 1. Save/refresh account profile on the server
+            firestoreRepository.saveOrUpdateUserProfile(
+                userId = authSession.uid,
+                displayName = authSession.displayName,
+                email = authSession.email,
+                photoUrl = authSession.photoUrl,
+                authProviders = authSession.authProviders,
+                emailVerified = authSession.emailVerified,
+                markSynced = false
+            ).getOrThrow()
+
+            // 2. Ensure starter personas exist in cloud
             firestoreRepository.seedStarterPersonasIfEmpty(authSession.uid)
-            val localCustom = localDb.personaDao().getAllOnce()
-                .filter { it.presetKey.isNullOrBlank() }
 
-            if (localCustom.isEmpty()) {
-                return Result.success(0)
-            }
-
+            val localPersonas = localDb.personaDao().getAllOnce()
             val existingCloud = firestoreRepository.observePersonas(authSession.uid).first()
-            val existingKeys = existingCloud.map { "${it.name.trim().lowercase()}|${it.systemPrompt.trim().take(120)}" }.toSet()
+            val existingByKey = existingCloud.associateBy {
+                "${it.name.trim().lowercase()}|${it.systemPrompt.trim().take(120)}"
+            }.toMutableMap()
+            val existingByPreset = existingCloud.mapNotNull { p ->
+                p.presetKey?.takeIf { it.isNotBlank() }?.let { it to p }
+            }.toMap()
 
-            var syncedCount = 0
-            for (localEntity in localCustom) {
+            val localToCloudPersonaId = mutableMapOf<String, String>()
+            var personasSynced = 0
+
+            for (localEntity in localPersonas) {
                 val p = localEntity.toPersona()
+                val presetKey = localEntity.presetKey?.takeIf { it.isNotBlank() }
+                if (presetKey != null) {
+                    existingByPreset[presetKey]?.let { cloudMatch ->
+                        localToCloudPersonaId[localEntity.id] = cloudMatch.id
+                    }
+                    continue
+                }
+
                 val dedupKey = "${p.name.trim().lowercase()}|${p.systemPrompt.trim().take(120)}"
-                if (dedupKey !in existingKeys) {
+                val existingMatch = existingByKey[dedupKey]
+                if (existingMatch != null) {
+                    localToCloudPersonaId[localEntity.id] = existingMatch.id
+                } else {
                     val saveRes = firestoreRepository.savePersona(
                         userId = authSession.uid,
                         persona = p.copy(id = "", userId = authSession.uid, presetKey = null)
                     )
-                    if (saveRes.isSuccess) {
-                        syncedCount++
+                    val newCloudId = saveRes.getOrNull()
+                    if (newCloudId != null) {
+                        localToCloudPersonaId[localEntity.id] = newCloudId
+                        existingByKey[dedupKey] = p.copy(id = newCloudId, userId = authSession.uid)
+                        personasSynced++
                     }
                 }
             }
-            Result.success(syncedCount)
+
+            // 3. Sync local chat messages belonging to mapped cloud personas (deduplicated by doc ID)
+            val localMessages = localDb.messageDao().getAllOnce()
+            val existingMsgIdsByPersona = mutableMapOf<String, Set<String>>()
+            var messagesSynced = 0
+
+            for (msg in localMessages) {
+                val cloudPersonaId = localToCloudPersonaId[msg.personaId] ?: continue
+                val existingIds = existingMsgIdsByPersona.getOrPut(cloudPersonaId) {
+                    firestoreRepository.listMessageIds(authSession.uid, cloudPersonaId)
+                        .getOrDefault(emptySet())
+                }
+                val syncDocId = "sync_${msg.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")}".take(120)
+                if (syncDocId !in existingIds) {
+                    val res = firestoreRepository.addMessageWithId(
+                        userId = authSession.uid,
+                        personaId = cloudPersonaId,
+                        messageId = syncDocId,
+                        role = msg.role,
+                        text = msg.text,
+                        hasAttachment = msg.hasAttachment,
+                        attachmentSummary = msg.attachmentSummary,
+                        providerLabel = msg.providerLabel
+                    )
+                    if (res.isSuccess) {
+                        messagesSynced++
+                    }
+                }
+            }
+
+            // 4. Record lastSyncedAt on the server profile document
+            firestoreRepository.saveOrUpdateUserProfile(
+                userId = authSession.uid,
+                displayName = authSession.displayName,
+                email = authSession.email,
+                photoUrl = authSession.photoUrl,
+                authProviders = authSession.authProviders,
+                emailVerified = authSession.emailVerified,
+                markSynced = true
+            )
+
+            Result.success(CloudSyncSummary(personasSynced = personasSynced, messagesSynced = messagesSynced))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
+
+    suspend fun syncGuestCustomPersonasToCloud(): Result<Int> =
+        syncLocalDataToCloud().map { it.personasSynced }
 }
+
+data class CloudSyncSummary(
+    val personasSynced: Int,
+    val messagesSynced: Int
+)

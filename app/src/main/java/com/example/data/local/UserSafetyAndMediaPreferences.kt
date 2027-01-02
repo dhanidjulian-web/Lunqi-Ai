@@ -113,7 +113,7 @@ enum class MediaRouteMode(val displayName: String, val description: String) {
     ),
     BUILTIN_GEMINI(
         "Google Gemini (Built-in)",
-        "Selalu arahkan ke modul bawaan Google Gemini (App Check · kuota ikut status akun Google)"
+        "Selalu arahkan ke modul bawaan Google Gemini (identik dengan atau tanpa akun)"
     ),
     EXTERNAL_BYOK(
         "Provider Eksternal BYOK",
@@ -142,6 +142,28 @@ data class MediaRoutingConfig(
     val fallbackToGeminiOnExternalError: Boolean = true
 )
 
+enum class CharacterMemoryMode(
+    val displayName: String,
+    val shortLabel: String,
+    val description: String
+) {
+    CENTRALIZED(
+        "Memori Terpusat",
+        "Terpusat",
+        "Semua karakter berbagi ringkasan memori dan konteks lintas percakapan."
+    ),
+    INDIVIDUAL(
+        "Memori Individual Karakter",
+        "Individual",
+        "Setiap karakter hanya menyimpan dan memakai memori percakapannya sendiri."
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): CharacterMemoryMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: INDIVIDUAL
+    }
+}
+
 data class SafetyAndMediaState(
     val isAge18Verified: Boolean = false,
     val verifiedBirthYear: Int? = null,
@@ -150,8 +172,15 @@ data class SafetyAndMediaState(
     val ageVerifiedAtMs: Long? = null,
     val isUnfilteredEnabled: Boolean = false,
     val isNsfwEnabled: Boolean = false,
-    val mediaRouting: MediaRoutingConfig = MediaRoutingConfig()
+    val mediaRouting: MediaRoutingConfig = MediaRoutingConfig(),
+    val memoryMode: CharacterMemoryMode = CharacterMemoryMode.INDIVIDUAL
 ) {
+    val isCentralizedMemoryActive: Boolean
+        get() = memoryMode == CharacterMemoryMode.CENTRALIZED
+
+    val isIndividualMemoryActive: Boolean
+        get() = memoryMode == CharacterMemoryMode.INDIVIDUAL
+
     val isEffectiveUnfilteredActive: Boolean
         get() = isAge18Verified && isUnfilteredEnabled
 
@@ -394,8 +423,8 @@ object MediaRoutingResolver {
     }
 
     private fun accountStatusText(session: AppSession): String = when (session) {
-        is AppSession.Guest -> "Lokal · Akses Penuh"
-        is AppSession.Authenticated -> "Konektor Cloud (${session.email ?: session.displayName ?: "Terhubung"})"
+        is AppSession.Guest -> "Akses Penuh (Tanpa Akun · Lokal)"
+        is AppSession.Authenticated -> "Akses Penuh (Cloud · ${session.email ?: session.displayName ?: "Terhubung"})"
     }
 }
 
@@ -427,6 +456,7 @@ class UserSafetyAndMediaPreferences(context: Context) {
 
         val respectGoogleLimits = booleanPreferencesKey("media_respect_google_limits")
         val fallbackOnError = booleanPreferencesKey("media_fallback_gemini_on_error")
+        val characterMemoryMode = stringPreferencesKey("character_memory_mode")
     }
 
     val stateFlow: Flow<SafetyAndMediaState> = appContext.safetyAndMediaDataStore.data.map { prefs ->
@@ -453,10 +483,27 @@ class UserSafetyAndMediaPreferences(context: Context) {
                 videoRouteMode = MediaRouteMode.fromRaw(prefs[Keys.videoMode]),
                 videoProviderId = prefs[Keys.videoProviderId] ?: "",
                 videoExternalModel = prefs[Keys.videoExternalModel] ?: "sora-2",
-                respectGoogleAccountLimits = prefs[Keys.respectGoogleLimits] ?: false,
+                respectGoogleAccountLimits = false,
                 fallbackToGeminiOnExternalError = prefs[Keys.fallbackOnError] ?: true
-            )
+            ),
+            memoryMode = CharacterMemoryMode.fromRaw(prefs[Keys.characterMemoryMode])
         )
+    }
+
+    suspend fun setCharacterMemoryMode(mode: CharacterMemoryMode) {
+        appContext.safetyAndMediaDataStore.edit { prefs ->
+            prefs[Keys.characterMemoryMode] = mode.name
+        }
+    }
+
+    /** When centralized is enabled, individual is automatically disabled (and vice versa). */
+    suspend fun setCentralizedMemoryEnabled(enabled: Boolean) {
+        setCharacterMemoryMode(if (enabled) CharacterMemoryMode.CENTRALIZED else CharacterMemoryMode.INDIVIDUAL)
+    }
+
+    /** When individual is enabled, centralized is automatically disabled (and vice versa). */
+    suspend fun setIndividualMemoryEnabled(enabled: Boolean) {
+        setCharacterMemoryMode(if (enabled) CharacterMemoryMode.INDIVIDUAL else CharacterMemoryMode.CENTRALIZED)
     }
 
     suspend fun verifyAdultAge(
@@ -560,7 +607,7 @@ class UserSafetyAndMediaPreferences(context: Context) {
                 videoRouteMode = MediaRouteMode.fromRaw(prefs[Keys.videoMode]),
                 videoProviderId = prefs[Keys.videoProviderId] ?: "",
                 videoExternalModel = prefs[Keys.videoExternalModel] ?: "sora-2",
-                respectGoogleAccountLimits = prefs[Keys.respectGoogleLimits] ?: false,
+                respectGoogleAccountLimits = false,
                 fallbackToGeminiOnExternalError = prefs[Keys.fallbackOnError] ?: true
             )
             val updated = transform(current)
@@ -572,13 +619,13 @@ class UserSafetyAndMediaPreferences(context: Context) {
             prefs[Keys.imageMode] = updated.imageRouteMode.name
             prefs[Keys.imageProviderId] = updated.imageProviderId
             prefs[Keys.imageExternalModel] = updated.imageExternalModel.ifBlank { "gpt-image-1" }
-            prefs[Keys.imageUseProGoogle] = updated.imageUseProWhenGoogleSignedIn
+            prefs[Keys.imageUseProGoogle] = false
 
             prefs[Keys.videoMode] = updated.videoRouteMode.name
             prefs[Keys.videoProviderId] = updated.videoProviderId
             prefs[Keys.videoExternalModel] = updated.videoExternalModel.ifBlank { "sora-2" }
 
-            prefs[Keys.respectGoogleLimits] = updated.respectGoogleAccountLimits
+            prefs[Keys.respectGoogleLimits] = false
             prefs[Keys.fallbackOnError] = updated.fallbackToGeminiOnExternalError
         }
     }

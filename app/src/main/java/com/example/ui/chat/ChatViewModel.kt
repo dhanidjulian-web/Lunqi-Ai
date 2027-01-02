@@ -9,6 +9,7 @@ import com.example.audio.AndroidTtsController
 import com.example.audio.WavAudioPlayer
 import com.example.audio.speakNaturally
 import com.example.data.local.AgeVerificationPolicy
+import com.example.data.local.CharacterMemoryMode
 import com.example.data.local.ChatHistoryExporter
 import com.example.data.local.GuestLimits
 import com.example.data.local.GuestQuotaManager
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -307,10 +309,32 @@ class ChatViewModel(
                 )
                 saveUserRes.onFailure { throw it }
 
-                val systemPrompt = activePersona.buildEffectiveSystemPrompt(
+                val baseSystemPrompt = activePersona.buildEffectiveSystemPrompt(
                     unfilteredAdultMode = unfilteredActive,
                     nsfwMode = nsfwActive
                 )
+                val systemPrompt = when (safety.memoryMode) {
+                    CharacterMemoryMode.CENTRALIZED -> {
+                        val allPersonas = runCatching { repository.observePersonas().first() }
+                            .getOrDefault(emptyList())
+                        val personaNamesById = allPersonas.associate { it.id to it.name }
+                        val allMessages = repository.getAllMessagesOnce(personaNamesById.keys.toList())
+                        val sharedContext = PersonaLongTermMemoryManager.synthesizeCentralizedMemoryContext(
+                            mode = CharacterMemoryMode.CENTRALIZED,
+                            activePersonaId = personaId,
+                            allMessages = allMessages,
+                            personaNamesById = personaNamesById
+                        )
+                        if (sharedContext.isNullOrBlank()) {
+                            "$baseSystemPrompt\n\n[MEMORI TERPUSAT AKTIF] Belum ada riwayat lintas karakter lain yang tersedia saat ini."
+                        } else {
+                            "$baseSystemPrompt\n\n$sharedContext"
+                        }
+                    }
+                    CharacterMemoryMode.INDIVIDUAL -> {
+                        "$baseSystemPrompt\n\n[MEMORI INDIVIDUAL KARAKTER AKTIF] Hanya gunakan riwayat percakapan karakter ini; jangan mencampur konteks dari karakter lain."
+                    }
+                }
                 var finalReply = ""
 
                 val replyFlow = if (activeProvider.isBuiltInGemini) {
@@ -485,9 +509,19 @@ class ChatViewModel(
     fun buildChatExportText(): String {
         val activePersona = _persona.value
         val currentMessages = (messagesState.value as? MessagesUiState.Success)?.messages.orEmpty()
-        val memorySummary = PersonaLongTermMemoryManager.synthesizeMemorySummary(
+        val activeMode = safetyAndMediaState.value.memoryMode
+        val baseSummary = PersonaLongTermMemoryManager.synthesizeMemorySummary(
             personaId = personaId,
             messages = currentMessages
+        )
+        val memorySummary = baseSummary.copy(
+            memorySummaryText = buildString {
+                append("Mode memori aktif: ${activeMode.displayName}")
+                if (baseSummary.memorySummaryText.isNotBlank()) {
+                    append("\n")
+                    append(baseSummary.memorySummaryText)
+                }
+            }
         )
         return ChatHistoryExporter.formatExportText(
             persona = activePersona,

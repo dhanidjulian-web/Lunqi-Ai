@@ -65,7 +65,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.AccountSessionCache
 import com.example.data.local.AgeVerificationPolicy
+import com.example.data.local.CachedAccountInfo
 import com.example.data.local.GuestLimits
 import com.example.data.local.GuestQuotaManager
 import com.example.data.local.GuestUsageSnapshot
@@ -73,6 +75,9 @@ import com.example.data.local.MediaRoutingConfig
 import com.example.data.local.ProviderVaultRepository
 import com.example.data.local.SafetyAndMediaState
 import com.example.data.local.UserSafetyAndMediaPreferences
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.example.data.model.ExternalProviderConfig
 import com.example.data.model.GEMINI_PROVIDER_ID
 import com.example.data.repository.AppSession
@@ -96,7 +101,9 @@ data class DashboardUiSnapshot(
     val errorText: String? = null,
     val safetyState: SafetyAndMediaState = SafetyAndMediaState(),
     val activeProviderId: String = GEMINI_PROVIDER_ID,
-    val providers: List<ExternalProviderConfig> = emptyList()
+    val providers: List<ExternalProviderConfig> = emptyList(),
+    val localGuestMessageCount: Int = 0,
+    val cachedAccount: CachedAccountInfo = CachedAccountInfo()
 )
 
 @Composable
@@ -111,6 +118,7 @@ fun DashboardScreen(
     onOpenMediaStudio: () -> Unit,
     modifier: Modifier = Modifier,
     safetyPrefs: UserSafetyAndMediaPreferences? = null,
+    accountCache: AccountSessionCache? = null,
     onBack: () -> Unit = onOpenCompanions
 ) {
     val context = LocalContext.current
@@ -127,8 +135,11 @@ fun DashboardScreen(
     )
     val safetyState by (safetyPrefs?.stateFlow ?: remember { kotlinx.coroutines.flow.MutableStateFlow(SafetyAndMediaState()) })
         .collectAsStateWithLifecycle(initialValue = SafetyAndMediaState())
+    val cachedAccount by (accountCache?.cachedAccountFlow ?: remember { kotlinx.coroutines.flow.MutableStateFlow(CachedAccountInfo()) })
+        .collectAsStateWithLifecycle(initialValue = CachedAccountInfo())
 
     var localCustomCount by remember { mutableIntStateOf(0) }
+    var localMessageCount by remember { mutableIntStateOf(0) }
     var isSigningIn by remember { mutableStateOf(false) }
     var isSyncingCloud by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -138,6 +149,7 @@ fun DashboardScreen(
 
     LaunchedEffect(session) {
         localCustomCount = companionRepository.countLocalCustomPersonas()
+        localMessageCount = companionRepository.countLocalMessages()
     }
 
     LaunchedEffect(snackbarMessage) {
@@ -158,7 +170,9 @@ fun DashboardScreen(
         errorText = errorText,
         safetyState = safetyState,
         activeProviderId = activeProviderId,
-        providers = providers
+        providers = providers,
+        localGuestMessageCount = localMessageCount,
+        cachedAccount = cachedAccount
     )
 
     Scaffold(
@@ -219,13 +233,17 @@ fun DashboardScreen(
                 if (!isSyncingCloud) {
                     scope.launch {
                         isSyncingCloud = true
-                        val result = companionRepository.syncGuestCustomPersonasToCloud()
+                        val result = companionRepository.syncLocalDataToCloud()
                         isSyncingCloud = false
-                        result.onSuccess { synced ->
-                            snackbarMessage = if (synced > 0) {
-                                "$synced karakter lokal berhasil disinkronkan ke Cloud Firestore!"
+                        result.onSuccess { summary ->
+                            accountCache?.recordSyncCompleted(
+                                personasSynced = summary.personasSynced,
+                                messagesSynced = summary.messagesSynced
+                            )
+                            snackbarMessage = if (summary.personasSynced > 0 || summary.messagesSynced > 0) {
+                                "Tersimpan ke server: ${summary.personasSynced} karakter & ${summary.messagesSynced} pesan."
                             } else {
-                                "Seluruh karakter lokal sudah ada di Cloud Firestore."
+                                "Profil akun, karakter, dan pesan lokal sudah tersinkronisasi di server."
                             }
                         }.onFailure { err ->
                             errorText = err.localizedMessage ?: "Gagal menyinkronkan data ke cloud."
@@ -451,6 +469,36 @@ fun DashboardContent(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (authSession != null) {
+                                val providerLabel = authSession.authProviders
+                                    .map { id ->
+                                        when {
+                                            id.contains("google", ignoreCase = true) -> "Google"
+                                            id.contains("github", ignoreCase = true) -> "GitHub"
+                                            else -> id
+                                        }
+                                    }
+                                    .distinct()
+                                    .joinToString(" & ")
+                                    .ifBlank { "Cloud" }
+                                val verifiedLabel = if (authSession.emailVerified) "Terverifikasi" else "Aktif"
+                                Text(
+                                    text = "$providerLabel · $verifiedLabel · Tersimpan di server",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF5CE0A8),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else if (snapshot.cachedAccount.hasSavedAccount) {
+                                val label = snapshot.cachedAccount.lastEmail.ifBlank { snapshot.cachedAccount.lastDisplayName }
+                                Text(
+                                    text = "Login terakhir tersimpan: $label (${snapshot.cachedAccount.providerDisplayLabel})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
 
@@ -525,31 +573,49 @@ fun DashboardContent(
                         }
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (snapshot.localGuestCustomPersonaCount > 0) {
-                                Button(
-                                    onClick = onSyncGuestToCloud,
-                                    enabled = !snapshot.isSyncingCloud,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("dashboard_sync_guest_button")
-                                ) {
-                                    if (snapshot.isSyncingCloud) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.onPrimary
-                                        )
+                            if (snapshot.cachedAccount.lastSyncedAtMs > 0L) {
+                                val syncTime = remember(snapshot.cachedAccount.lastSyncedAtMs) {
+                                    SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
+                                        .format(Date(snapshot.cachedAccount.lastSyncedAtMs))
+                                }
+                                Text(
+                                    text = "Sinkronisasi server terakhir: $syncTime",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Button(
+                                onClick = onSyncGuestToCloud,
+                                enabled = !snapshot.isSyncingCloud,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("dashboard_sync_guest_button")
+                            ) {
+                                if (snapshot.isSyncingCloud) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.CloudSync,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    val syncLabel = if (snapshot.localGuestCustomPersonaCount > 0 || snapshot.localGuestMessageCount > 0) {
+                                        "Simpan & Sinkronkan (${snapshot.localGuestCustomPersonaCount} Karakter, ${snapshot.localGuestMessageCount} Pesan)"
                                     } else {
-                                        Icon(
-                                            imageVector = Icons.Filled.CloudSync,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Sinkronkan ${snapshot.localGuestCustomPersonaCount} Karakter Tamu ke Cloud")
+                                        "Simpan Profil & Sinkronkan ke Server"
                                     }
+                                    Text(
+                                        text = syncLabel,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                             OutlinedButton(
@@ -566,7 +632,7 @@ fun DashboardContent(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Keluar ke Mode Tamu")
+                                Text("Putuskan Konektor Cloud")
                             }
                         }
                     }
@@ -671,19 +737,19 @@ fun DashboardContent(
                     )
                     ComparisonLine(
                         label = "Karakter Bawaan, 525+ Core Personas & Karakter Kustom",
-                        guestOk = true
+                        note = "Sama persis dengan maupun tanpa akun"
                     )
                     ComparisonLine(
                         label = "Chat, Voice Call, Video Call & Ekspor Reel .MP4",
-                        guestOk = true
+                        note = "Sama persis dengan maupun tanpa akun"
                     )
                     ComparisonLine(
                         label = "Multi-Endpoint BYOK (Chat, Thinking, Flash, Image, Video, TTS)",
-                        guestOk = true
+                        note = "Sama persis dengan maupun tanpa akun"
                     )
                     ComparisonLine(
-                        label = "Sinkronisasi Cloud Firestore (Konektor Google / GitHub)",
-                        guestOk = false
+                        label = "Sinkronisasi Cadangan Cloud Firestore",
+                        note = "Fitur tambahan saat konektor Google / GitHub terhubung"
                     )
                 }
             }
@@ -800,20 +866,20 @@ private fun QuotaStatRow(
 @Composable
 private fun ComparisonLine(
     label: String,
-    guestOk: Boolean
+    note: String
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Icon(
-            imageVector = if (guestOk) Icons.Filled.CheckCircle else Icons.Filled.Lock,
+            imageVector = Icons.Filled.CheckCircle,
             contentDescription = null,
-            tint = if (guestOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary,
+            tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(16.dp)
         )
         Text(
-            text = if (guestOk) "$label · Aktif di Lokal & Cloud" else "$label · Opsional lewat Konektor Google/GitHub",
+            text = "$label · $note",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

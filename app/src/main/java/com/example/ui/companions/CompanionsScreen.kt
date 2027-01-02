@@ -165,11 +165,7 @@ fun CompanionsScreen(
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                             Text(
-                                text = if (viewModel.isGuestMode) {
-                                    "Lokal · Akses Penuh Tanpa Batasan"
-                                } else {
-                                    "Cloud Terhubung · Sinkronisasi Aktif"
-                                },
+                                text = "Akses Penuh · Sama dengan atau tanpa akun",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -211,7 +207,7 @@ fun CompanionsScreen(
                             modifier = Modifier.testTag("companions_mode_pill")
                         ) {
                             Text(
-                                text = if (viewModel.isGuestMode) "Lokal" else "Cloud",
+                                text = "Penuh",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)

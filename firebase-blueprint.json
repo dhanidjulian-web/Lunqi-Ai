@@ -164,9 +164,66 @@
         "providerLabel",
         "createdAt"
       ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated account profile metadata stored in Firestore for cross-device persistence and sync tracking.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Optional account display name (0..120 chars)."
+        },
+        "email": {
+          "type": "string",
+          "description": "Optional account email address (0..160 chars)."
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional account profile photo URL (0..500 chars)."
+        },
+        "authProviders": {
+          "type": "array",
+          "description": "Bounded list of linked Firebase Auth provider IDs (e.g., google.com, github.com)."
+        },
+        "emailVerified": {
+          "type": "boolean",
+          "description": "Whether the auth provider reports the account email as verified."
+        },
+        "lastSyncedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last successful local-to-cloud sync (FieldValue.serverTimestamp())."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when account profile was first created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when account profile was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "authProviders",
+        "emailVerified",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account metadata for cross-install persistence and cloud sync tracking."
+    },
     "/users/{userId}/personas/{personaId}": {
       "schema": { "$ref": "#/entities/Persona" },
       "description": "User-owned AI companion personas and custom character definitions."
