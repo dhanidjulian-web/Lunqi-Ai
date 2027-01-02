@@ -50,8 +50,33 @@ jobs:
       - name: Build debug APK
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
 
+      - name: Create release package
+        run: |
+          mkdir -p release-package
+          cp app/build/outputs/apk/debug/app-debug.apk release-package/
+          (
+            cd release-package
+            sha256sum app-debug.apk > SHA256SUMS.txt
+          )
+          {
+            printf 'Repository: %s\n' "$GITHUB_REPOSITORY"
+            printf 'Branch: %s\n' "$GITHUB_REF_NAME"
+            printf 'Commit: %s\n' "$GITHUB_SHA"
+            printf 'Workflow run: %s\n' "$GITHUB_RUN_ID"
+          } > release-package/BUILD_INFO.txt
+          (
+            cd release-package
+            zip -q ../luna-ai-release-package.zip app-debug.apk SHA256SUMS.txt BUILD_INFO.txt
+          )
+
       - uses: actions/upload-artifact@v4
         with:
           name: luna-ai-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: luna-ai-release-package
+          path: luna-ai-release-package.zip
           if-no-files-found: error
