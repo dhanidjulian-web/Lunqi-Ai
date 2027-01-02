@@ -81,12 +81,12 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: lunqi-ai-${{ github.run_number }}-apk
+          name: lunqi-ai-${{ github.run_number }}-${{ github.run_attempt }}-apk
           path: release-package/*.apk
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         with:
-          name: lunqi-ai-${{ github.run_number }}-release-package
+          name: lunqi-ai-${{ github.run_number }}-${{ github.run_attempt }}-release-package
           path: Lunqi-Ai-v*-build${{ github.run_number }}-attempt${{ github.run_attempt }}-release.zip
           if-no-files-found: error
