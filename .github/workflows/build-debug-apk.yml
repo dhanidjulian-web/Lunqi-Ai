@@ -50,8 +50,43 @@ jobs:
       - name: Build debug APK
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
 
+      - name: Create release package
+        run: |
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)".*/\1/p' app/build.gradle.kts)"
+          if [ -z "$VERSION_NAME" ]; then
+            echo "Could not read app versionName from app/build.gradle.kts" >&2
+            exit 1
+          fi
+          BUILD_LABEL="v${VERSION_NAME}-build${GITHUB_RUN_NUMBER}-attempt${GITHUB_RUN_ATTEMPT}"
+          APK_NAME="Lunqi-Ai-${BUILD_LABEL}.apk"
+          ZIP_NAME="Lunqi-Ai-${BUILD_LABEL}-release.zip"
+          mkdir -p release-package
+          cp app/build/outputs/apk/debug/app-debug.apk "release-package/${APK_NAME}"
+          (
+            cd release-package
+            sha256sum "$APK_NAME" > SHA256SUMS.txt
+          )
+          {
+            printf 'Version: %s\n' "$VERSION_NAME"
+            printf 'Build: %s\n' "$BUILD_LABEL"
+            printf 'Repository: %s\n' "$GITHUB_REPOSITORY"
+            printf 'Branch: %s\n' "$GITHUB_REF_NAME"
+            printf 'Commit: %s\n' "$GITHUB_SHA"
+            printf 'Workflow run: %s\n' "$GITHUB_RUN_ID"
+          } > release-package/BUILD_INFO.txt
+          (
+            cd release-package
+            zip -q "../${ZIP_NAME}" "$APK_NAME" SHA256SUMS.txt BUILD_INFO.txt
+          )
+
       - uses: actions/upload-artifact@v4
         with:
-          name: luna-ai-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: lunqi-ai-${{ github.run_number }}-${{ github.run_attempt }}-apk
+          path: release-package/*.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lunqi-ai-${{ github.run_number }}-${{ github.run_attempt }}-release-package
+          path: Lunqi-Ai-v*-build${{ github.run_number }}-attempt${{ github.run_attempt }}-release.zip
           if-no-files-found: error
